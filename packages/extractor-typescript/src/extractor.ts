@@ -35,6 +35,7 @@ import {
 } from "./analyzer.js";
 import type { GraphqlTarget } from "./apollo.js";
 import { extractRoutes } from "./routes.js";
+import { arrayInsertions, isWriteTarget, writeThrough } from "./writes.js";
 import {
   VUE_RENDER,
   vueComponentFunctionId,
@@ -203,7 +204,13 @@ function extractFrom(root: string, files: SourceFile[], config: TacetConfig): Fr
     routes: [],
   };
   const accesses = new Map<string, PropertyAccessInfo>();
-  const recordAccess = (node: Node, value: TrackedValue, object: string, code: string): void => {
+  const recordAccess = (
+    node: Node,
+    value: TrackedValue,
+    object: string,
+    code: string,
+    mode?: "write",
+  ): void => {
     const id = idOf("prop", node);
     accesses.set(id, {
       id,
@@ -211,6 +218,7 @@ function extractFrom(root: string, files: SourceFile[], config: TacetConfig): Fr
       object: truncate(object),
       path: value.path,
       flow: value.flow,
+      ...(mode ? { mode } : {}),
       file: rel(node.getSourceFile()),
       location: locationOf(node),
       containingFunctionId: functionIdOf(node),
@@ -316,7 +324,19 @@ function extractFrom(root: string, files: SourceFile[], config: TacetConfig): Fr
         }
       }
 
-      if (isOutermostMemberAccess(node) && !isAssignedTo(node)) {
+      if (Node.isCallExpression(node)) {
+        for (const w of arrayInsertions(node, (e) => analyzer.evaluate(e))) {
+          recordAccess(w.node, w.value, w.object, w.code, "write");
+        }
+      }
+
+      const write =
+        isOutermostMemberAccess(node) && isWriteTarget(node)
+          ? writeThrough(node as PropertyAccessExpression | ElementAccessExpression, (e) => analyzer.evaluate(e))
+          : null;
+      if (write) {
+        recordAccess(write.node, write.value, write.object, write.code, "write");
+      } else if (isOutermostMemberAccess(node) && !isAssignedTo(node)) {
         // For `user.name.toUpperCase()` the accessed field is `user.name`, not `toUpperCase`.
         const parent = node.getParent();
         const target =
