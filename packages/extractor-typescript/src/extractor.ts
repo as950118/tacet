@@ -57,8 +57,8 @@ export function isVueSourceFile(sf: SourceFile): boolean {
 /** In-memory TypeScript files generated from Angular component templates (see angular-template.ts). */
 const angularTemplates = new WeakMap<SourceFile, AngularTemplateSource>();
 
-function addAngularFiles(project: Project): SourceFile[] {
-  return addAngularTemplates(project, (file, template) => angularTemplates.set(file, template));
+function addAngularFiles(project: Project, root: string): SourceFile[] {
+  return addAngularTemplates(project, root, (file, template) => angularTemplates.set(file, template));
 }
 
 const MAX_CODE_LENGTH = 200;
@@ -101,7 +101,7 @@ export class TypeScriptProject {
   static load(rootDir: string, config: TacetConfig = {}): TypeScriptProject {
     const root = resolve(rootDir);
     const loaded = new TypeScriptProject(root, loadProject(root), config);
-    loaded.angularFiles = addAngularFiles(loaded.project);
+    loaded.angularFiles = addAngularFiles(loaded.project, root);
     return loaded;
   }
 
@@ -131,7 +131,7 @@ export class TypeScriptProject {
     }
     if (templatesChanged) {
       for (const file of this.angularFiles) this.project.removeSourceFile(file);
-      this.angularFiles = addAngularFiles(this.project);
+      this.angularFiles = addAngularFiles(this.project, this.root);
     }
   }
 
