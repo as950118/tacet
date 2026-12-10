@@ -69,14 +69,17 @@ export async function f(flag: boolean) {
   const t7 = job.l.m ? job.l.n : job.l.o;
   const t8 = job.p ? 1 : 2;
   const t9 = job.q ? 1 : 2;
-  return [t1, t2, t3, t4, t5, t6, t7, t8, t9];
+  const t10 = job.r ? job.r + '' : job.s + '';
+  const t11 = flag ? job.t : flag ? job.u : job.v;
+  const t12 = job.w === job.x ? 'MAIL' : 'WEB';
+  return [t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12];
 }`;
     const groups = () => {
       const m = extract({ "a.ts": FILE });
       return new Map(m.propertyAccesses.map((a) => [a.path.join("."), a.fallbackGroup]));
     };
 
-    it("groups sibling fields of one receiver inside a conditional, a comparison or a template literal", () => {
+    it("groups sibling fields of one receiver inside a conditional, nested ones and `x + ''` included", () => {
       const g = groups();
       const same = (...paths: string[]) => {
         expect(g.get(paths[0])).toBeDefined();
@@ -84,21 +87,21 @@ export async function f(flag: boolean) {
       };
       same("a", "b");
       same("c", "d");
-      same("f", "g");
-      same("h", "i");
       same("l.m", "l.n", "l.o");
-      const ids = ["a", "c", "f", "h", "l.m"].map((p) => g.get(p));
+      same("r", "s");
+      same("t", "u", "v");
+      const ids = ["a", "c", "l.m", "r", "t"].map((p) => g.get(p));
       expect(new Set(ids).size).toBe(ids.length);
     });
 
-    it("leaves reads of another receiver, `&&` operands and unrelated conditionals ungrouped", () => {
+    it("leaves reads of another receiver, comparisons, templates, `&&` operands and unrelated conditionals ungrouped", () => {
       const g = groups();
       expect(g.get("e")).not.toBe(g.get("y"));
-      expect(g.get("j")).toBeUndefined();
-      expect(g.get("k")).toBeUndefined();
+      for (const path of ["f", "g", "h", "i", "j", "k", "w", "x"]) expect(g.get(path), path).toBeUndefined();
       expect(g.get("p")).not.toBe(g.get("q"));
     });
   });
+
   describe("static assets", () => {
     it("does not report the bundle's own files as API calls, but keeps real endpoints under assets", () => {
       const m = extract({

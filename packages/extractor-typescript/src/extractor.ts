@@ -622,9 +622,10 @@ function parseDotenv(text: string): Record<string, string> {
  * member matches the response (the others are fallbacks for another response shape):
  * - the outermost `??` / `||` chain a read is an operand of, looking through parentheses, casts and one wrapping call
  *   (`num(a.memoryGb) ?? num(a.memory_gb)`);
- * - otherwise the nearest conditional, comparison or template literal the read is a direct part of, restricted to reads
- *   of the same receiver (`job.a ? job.a : job.b`, `` `${e.id}_${e.name}` ``). Reads of other receivers in the same
- *   expression are not alternatives of it, so they are checked on their own.
+ * - otherwise the outermost conditional (`?:`, nested ones included) the read is a part of, restricted to reads of the
+ *   same receiver: `job.a ? job.a + '' : job.b + ''`. Reads of other receivers in the same conditional are not
+ *   alternatives of it, so they are checked on their own. A comparison or a template literal does not group:
+ *   `item.type === item.mailMessage` has no spare spelling of either side, and grouping it would excuse a typo.
  */
 function fallbackGroupOf(
   node: Node,
@@ -632,7 +633,7 @@ function fallbackGroupOf(
 ): { fallbackGroup: string } | Record<string, never> {
   let current = node;
   let chain: Node | null = null;
-  let container: Node | null = null;
+  let conditional: Node | null = null;
   let crossedCall = false;
   for (;;) {
     const parent = current.getParent();
@@ -641,8 +642,7 @@ function fallbackGroupOf(
       Node.isParenthesizedExpression(parent) ||
       Node.isAsExpression(parent) ||
       Node.isNonNullExpression(parent) ||
-      Node.isSatisfiesExpression(parent) ||
-      (Node.isPrefixUnaryExpression(parent) && parent.getOperatorToken() === SyntaxKind.ExclamationToken)
+      Node.isSatisfiesExpression(parent)
     ) {
       current = parent;
     } else if (Node.isCallExpression(parent) && !crossedCall && parent.getArguments().includes(current)) {
@@ -655,33 +655,34 @@ function fallbackGroupOf(
       chain = parent;
       crossedCall = false;
       current = parent;
+    } else if (!chain && Node.isConditionalExpression(parent)) {
+      conditional = parent;
+      crossedCall = false;
+      current = parent;
+    } else if (!chain && isArithmeticWithLiteral(parent, current)) {
+      // `job.a + ''` is still the value of `job.a`.
+      current = parent;
     } else {
-      if (!chain) container = alternativesContainer(parent, current);
       break;
     }
   }
   if (chain) return { fallbackGroup: idOf("fallback", chain) };
-  if (!container || !(Node.isPropertyAccessExpression(node) || Node.isElementAccessExpression(node))) return {};
-  return { fallbackGroup: `${idOf("fallback", container)}@${node.getExpression().getText()}` };
+  if (!conditional || !(Node.isPropertyAccessExpression(node) || Node.isElementAccessExpression(node))) return {};
+  return { fallbackGroup: `${idOf("fallback", conditional)}@${node.getExpression().getText()}` };
 }
 
-const COMPARISON_OPERATORS = new Set<SyntaxKind>([
-  SyntaxKind.EqualsEqualsToken,
-  SyntaxKind.EqualsEqualsEqualsToken,
-  SyntaxKind.ExclamationEqualsToken,
-  SyntaxKind.ExclamationEqualsEqualsToken,
-  SyntaxKind.LessThanToken,
-  SyntaxKind.LessThanEqualsToken,
-  SyntaxKind.GreaterThanToken,
-  SyntaxKind.GreaterThanEqualsToken,
+const ARITHMETIC_OPERATORS = new Set<SyntaxKind>([
+  SyntaxKind.PlusToken,
+  SyntaxKind.MinusToken,
+  SyntaxKind.AsteriskToken,
+  SyntaxKind.SlashToken,
 ]);
 
-/** The expression whose parts `child` is one of, when its parts are alternative spellings of one value. */
-function alternativesContainer(parent: Node, child: Node): Node | null {
-  if (Node.isConditionalExpression(parent)) return parent;
-  if (Node.isBinaryExpression(parent) && COMPARISON_OPERATORS.has(parent.getOperatorToken().getKind())) return parent;
-  if (Node.isTemplateSpan(parent) && parent.getExpression() === child) return parent.getParent();
-  return null;
+/** `operand` is one side of `x + ''` / `x * 1`: an arithmetic or concatenation whose other side is a literal. */
+function isArithmeticWithLiteral(parent: Node, operand: Node): boolean {
+  if (!Node.isBinaryExpression(parent) || !ARITHMETIC_OPERATORS.has(parent.getOperatorToken().getKind())) return false;
+  const other = parent.getLeft() === operand ? parent.getRight() : parent.getLeft();
+  return Node.isStringLiteral(other) || Node.isNoSubstitutionTemplateLiteral(other) || Node.isNumericLiteral(other);
 }
 
 function isSourcePath(path: string): boolean {

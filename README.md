@@ -195,7 +195,7 @@ Issues: 1 error, 0 warnings, 0 info
 
 frontend가 응답 객체에 직접 붙인 필드(`jobs.forEach((j) => j.isChecked = true)`, `rows.push({ itemName: "etc." })`, `delete row.tmp`)는
 백엔드 응답에 없어도 오류가 아니다. 같은 경로를 읽는 코드는 `CLIENT_FIELD`(info)로만 보고되고, 쓰기 자체는 백엔드 필드를 쓴 것으로 세지 않는다. `{ ...item, isDisplay: true }`처럼 응답 객체를 복사하며 더한 필드도 같다.
-`job.a ? job.a : job.b`처럼 한 표현식 안에서 같은 객체의 형제 필드를 읽는 방어 코드는 하나라도 응답에 맞으면 나머지를 info로 내리고, `item[key]` 같은 동적 키 접근과 `./assets/*.json` 같은 번들 안의 정적 파일 요청은 검사하지 않는다.
+`job.a ? job.a : job.b`처럼 한 삼항식 안에서 같은 객체의 형제 필드를 읽는 방어 코드는 하나라도 응답에 맞으면 나머지를 info로 내리고, `item[key]` 같은 동적 키 접근과 `./assets/*.json` 같은 번들 안의 정적 파일 요청은 검사하지 않는다.
 
 ### 4. Impact — 바꾸면 어디까지 영향이 가나 (실제 변경 없이)
 
