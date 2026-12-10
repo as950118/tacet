@@ -1,0 +1,48 @@
+scalar DateTime
+
+enum JobStatus {
+  PENDING
+  RUNNING
+  DONE
+}
+
+type Query {
+  "Looks a job up by id."
+  job(id: ID!): Job
+  jobs(filter: JobFilter, limit: Int = 20): [Job!]!
+  search(text: String!): [SearchResult!]!
+}
+
+type Mutation {
+  saveJob(input: JobInput!): Job!
+}
+
+interface Node {
+  id: ID!
+}
+
+type Job implements Node {
+  id: ID!
+  name: String!
+  status: JobStatus!
+  createdAt: DateTime
+  owner: Owner
+  tags: [String!]
+}
+
+type Owner {
+  name: String!
+  jobs: [Job!]
+}
+
+union SearchResult = Job | Owner
+
+input JobFilter {
+  status: JobStatus
+  name: String
+}
+
+input JobInput {
+  name: String!
+  status: JobStatus
+}
