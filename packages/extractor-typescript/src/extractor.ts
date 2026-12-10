@@ -609,8 +609,13 @@ function parseDotenv(text: string): Record<string, string> {
 }
 
 /**
- * The outermost `??` / `||` chain a read is an operand of, looking through parentheses, casts and one
- * wrapping call (`num(a.memoryGb) ?? num(a.memory_gb)`).
+ * Reads that are alternatives of one another share a group, and the contract check downgrades a group in which one
+ * member matches the response (the others are fallbacks for another response shape):
+ * - the outermost `??` / `||` chain a read is an operand of, looking through parentheses, casts and one wrapping call
+ *   (`num(a.memoryGb) ?? num(a.memory_gb)`);
+ * - otherwise the nearest conditional, comparison or template literal the read is a direct part of, restricted to reads
+ *   of the same receiver (`job.a ? job.a : job.b`, `` `${e.id}_${e.name}` ``). Reads of other receivers in the same
+ *   expression are not alternatives of it, so they are checked on their own.
  */
 function fallbackGroupOf(
   node: Node,
@@ -618,6 +623,7 @@ function fallbackGroupOf(
 ): { fallbackGroup: string } | Record<string, never> {
   let current = node;
   let chain: Node | null = null;
+  let container: Node | null = null;
   let crossedCall = false;
   for (;;) {
     const parent = current.getParent();
@@ -626,7 +632,8 @@ function fallbackGroupOf(
       Node.isParenthesizedExpression(parent) ||
       Node.isAsExpression(parent) ||
       Node.isNonNullExpression(parent) ||
-      Node.isSatisfiesExpression(parent)
+      Node.isSatisfiesExpression(parent) ||
+      (Node.isPrefixUnaryExpression(parent) && parent.getOperatorToken() === SyntaxKind.ExclamationToken)
     ) {
       current = parent;
     } else if (Node.isCallExpression(parent) && !crossedCall && parent.getArguments().includes(current)) {
@@ -640,10 +647,32 @@ function fallbackGroupOf(
       crossedCall = false;
       current = parent;
     } else {
+      if (!chain) container = alternativesContainer(parent, current);
       break;
     }
   }
-  return chain ? { fallbackGroup: idOf("fallback", chain) } : {};
+  if (chain) return { fallbackGroup: idOf("fallback", chain) };
+  if (!container || !(Node.isPropertyAccessExpression(node) || Node.isElementAccessExpression(node))) return {};
+  return { fallbackGroup: `${idOf("fallback", container)}@${node.getExpression().getText()}` };
+}
+
+const COMPARISON_OPERATORS = new Set<SyntaxKind>([
+  SyntaxKind.EqualsEqualsToken,
+  SyntaxKind.EqualsEqualsEqualsToken,
+  SyntaxKind.ExclamationEqualsToken,
+  SyntaxKind.ExclamationEqualsEqualsToken,
+  SyntaxKind.LessThanToken,
+  SyntaxKind.LessThanEqualsToken,
+  SyntaxKind.GreaterThanToken,
+  SyntaxKind.GreaterThanEqualsToken,
+]);
+
+/** The expression whose parts `child` is one of, when its parts are alternative spellings of one value. */
+function alternativesContainer(parent: Node, child: Node): Node | null {
+  if (Node.isConditionalExpression(parent)) return parent;
+  if (Node.isBinaryExpression(parent) && COMPARISON_OPERATORS.has(parent.getOperatorToken().getKind())) return parent;
+  if (Node.isTemplateSpan(parent) && parent.getExpression() === child) return parent.getParent();
+  return null;
 }
 
 function isSourcePath(path: string): boolean {

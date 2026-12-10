@@ -55,4 +55,48 @@ export async function f(key: string, i: number, any: any) {
       expect(reads.filter((r) => /@(6|7|8)$/.test(r))).toEqual([]);
     });
   });
+  describe("alternative reads", () => {
+    const FILE = `import axios from 'axios';
+export async function f(flag: boolean) {
+  const { data: job } = await axios.get('/api/job');
+  const { data: other } = await axios.get('/api/other');
+  const t1 = job.a ? job.a : job.b;
+  const t2 = job.c ? 'x' : job.d;
+  const t3 = flag ? other.y : job.e;
+  const t4 = job.f === job.g;
+  const t5 = \`\${job.h}_\${job.i}\`;
+  const t6 = job.j && job.k ? 1 : 2;
+  const t7 = job.l.m ? job.l.n : job.l.o;
+  const t8 = job.p ? 1 : 2;
+  const t9 = job.q ? 1 : 2;
+  return [t1, t2, t3, t4, t5, t6, t7, t8, t9];
+}`;
+    const groups = () => {
+      const m = extract({ "a.ts": FILE });
+      return new Map(m.propertyAccesses.map((a) => [a.path.join("."), a.fallbackGroup]));
+    };
+
+    it("groups sibling fields of one receiver inside a conditional, a comparison or a template literal", () => {
+      const g = groups();
+      const same = (...paths: string[]) => {
+        expect(g.get(paths[0])).toBeDefined();
+        for (const path of paths) expect(g.get(path)).toBe(g.get(paths[0]));
+      };
+      same("a", "b");
+      same("c", "d");
+      same("f", "g");
+      same("h", "i");
+      same("l.m", "l.n", "l.o");
+      const ids = ["a", "c", "f", "h", "l.m"].map((p) => g.get(p));
+      expect(new Set(ids).size).toBe(ids.length);
+    });
+
+    it("leaves reads of another receiver, `&&` operands and unrelated conditionals ungrouped", () => {
+      const g = groups();
+      expect(g.get("e")).not.toBe(g.get("y"));
+      expect(g.get("j")).toBeUndefined();
+      expect(g.get("k")).toBeUndefined();
+      expect(g.get("p")).not.toBe(g.get("q"));
+    });
+  });
 });
