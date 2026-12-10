@@ -228,6 +228,7 @@ function extractFrom(root: string, files: SourceFile[], config: TacetConfig): Fr
       code: truncate(code),
       ...fallbackGroupOf(node, idOf),
       ...(!mode ? alternativesOf(value) : {}),
+      ...(!mode && value.untypedIndexes?.length ? { untypedIndexes: value.untypedIndexes } : {}),
     });
   };
 

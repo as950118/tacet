@@ -282,6 +282,8 @@ function sourceLacks(
   const read = { ...access, path: source.path };
   const result = checkPath(endpoint.response, schemaPathOf(read, call), model, access.source);
   if (result.status !== "missing") return false;
+  // The other source's path has its own prefix, so an untyped index there may be a key lookup too: not provably wrong.
+  if (result.reason === "not-an-array" && access.untypedIndexes?.length) return false;
   return !(result.reason === "no-such-field" && explainingWrite(read, result.at, clientWrites.get(endpoint.id)));
 }
 
@@ -319,6 +321,8 @@ function checkAccess(
     push("info", "UNVERIFIABLE_FIELD", `Cannot verify \`${shown}\`: type \`${result.typeName}\` is not known`);
     return;
   }
+  // `row[i]` with an untyped `i` on an object or a map is a key lookup: the field it names cannot be known.
+  if (result.reason === "not-an-array" && access.untypedIndexes?.includes(result.at)) return;
   const segment = schemaPath[result.at];
   if (access.fallbackGroup && matchedFallbacks.has(access.fallbackGroup)) {
     push("info", "FALLBACK_FIELD_NOT_FOUND",

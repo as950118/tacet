@@ -188,6 +188,19 @@ export async function counter() {
         "error FIELD_NOT_FOUND src/b.js:4",
       ]);
     });
+
+    it("lets the response decide an untyped index: a key of an object is a lookup, a number index is still an element", () => {
+      const issues = check({
+        "src/a.ts": `export async function f(key: any, i: number) {
+  const res = await fetch("/api/jobs/1");
+  const job = await res.json();
+  const byKey = [job[key], job[key].x];
+  const byNumber = job[i];
+  return [byKey, byNumber];
+}`,
+      });
+      expect(issues).toEqual(["error NOT_AN_ARRAY src/a.ts:5"]);
+    });
   });
   describe("conditionals", () => {
     it("checks a branch on its own unless the condition tests the field of the other branch", () => {

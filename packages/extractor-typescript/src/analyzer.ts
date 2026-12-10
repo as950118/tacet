@@ -62,6 +62,11 @@ export interface TrackedValue {
    * when one of them is a value Tacet cannot follow.
    */
   alternatives?: TrackedValue[];
+  /**
+   * Positions in `path` of "[]" segments read through an index whose type says nothing (`any`, `unknown`, untyped
+   * JavaScript). The response decides what each is: an element of an array, or a key of an object or map.
+   */
+  untypedIndexes?: number[];
 }
 
 /** The response body (or a part of it) itself, not wrapped in a query result or ref. */
@@ -152,6 +157,11 @@ function isDynamicKey(arg: Node): boolean {
     (t) => (t.getFlags() & (ts.TypeFlags.Undefined | ts.TypeFlags.Null)) === 0,
   );
   return members.length > 0 && members.every((t) => (t.getFlags() & ts.TypeFlags.StringLike) !== 0);
+}
+
+/** An index whose type says nothing about it: `any`, `unknown`, or untyped JavaScript. */
+function isUntyped(arg: Node): boolean {
+  return (arg.getType().getFlags() & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0;
 }
 
 /** The receiver of the innermost dynamic-key access in a member chain (`data.lookup` for `data.lookup[key].x`). */
@@ -307,7 +317,11 @@ export class DataFlowAnalyzer {
         return step(base, arg.getLiteralValue());
       }
       // `rows[i]` is an element; `row[key]` or a map lookup names a field Tacet cannot know, so tracking ends.
-      return arg && !isDynamicKey(arg) ? step(base, "[]") : null;
+      if (!arg || isDynamicKey(arg)) return null;
+      const element = step(base, "[]");
+      return element && isUntyped(arg)
+        ? eachSource(element, (v) => ({ ...v, untypedIndexes: [...(v.untypedIndexes ?? []), v.path.length - 1] }))
+        : element;
     }
     if (Node.isCallExpression(e)) return this.evaluateCall(e);
     if (Node.isConditionalExpression(e)) return merge(this.candidatesOf([e.getWhenTrue(), e.getWhenFalse()]));
@@ -1027,12 +1041,12 @@ function stepSource(value: TrackedValue, segment: string): TrackedValue | null {
     return { ...value, kind: "graphqlResult", wrappers: ["observable"] };
   }
   if (value.kind === "graphqlData") {
-    return { ...value, kind: "body", apiCallId: `${value.apiCallId}#${segment}`, path: [] };
+    const { untypedIndexes: _, ...rest } = value;
+    return { ...rest, kind: "body", apiCallId: `${value.apiCallId}#${segment}`, path: [] };
   }
   return null;
 }
 
-/** The names a binding name or pattern declares (`a`, `{ a, b: [c] }`). */
 /** `expr` reads the class property `property` through `this`. */
 function readsClassProperty(expr: Node, property: SymbolKey): boolean {
   return [expr, ...expr.getDescendants()].some(
@@ -1040,6 +1054,7 @@ function readsClassProperty(expr: Node, property: SymbolKey): boolean {
   );
 }
 
+/** The names a binding name or pattern declares (`a`, `{ a, b: [c] }`). */
 function boundIdentifiers(nameNode: Node): Node[] {
   if (Node.isIdentifier(nameNode)) return [nameNode];
   if (Node.isObjectBindingPattern(nameNode) || Node.isArrayBindingPattern(nameNode)) {
