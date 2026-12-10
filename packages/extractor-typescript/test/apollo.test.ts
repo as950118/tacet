@@ -176,6 +176,26 @@ export class A {
       expect(codeReads(m).sort()).toEqual(["all:[].name", "mine:[].id"]);
     });
 
+    it("records the nested aliases of each root field on its api call", () => {
+      const m = extract({
+        "a.ts": `${SERVICE_HEADER}
+export class A {
+  constructor(private apollo: Apollo) {}
+  go() {
+    this.apollo.query({ query: gql\`{ stats { repairedCount: repairCount } plain { id } }\` }).subscribe((r: any) => {
+      r.data.stats.repairedCount;
+    });
+  }
+}`,
+      });
+      expect(m.apiCalls.map((c) => [c.id.split("#")[1], c.fieldAliases ?? null])).toEqual([
+        ["stats", [{ path: [], alias: "repairedCount", field: "repairCount" }]],
+        ["plain", null],
+      ]);
+      expect(selectionPaths(m)).toContain("repairCount");
+      expect(codeReads(m)).toEqual(["stats:repairedCount"]);
+    });
+
     it("inlines fragments interpolated from other gql consts", () => {
       const m = extract({
         "fragments.ts": `import { gql } from 'apollo-angular';

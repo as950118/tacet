@@ -255,6 +255,7 @@ function extractFrom(root: string, files: SourceFile[], config: TacetConfig): Fr
         method: "POST",
         endpointPattern: `/graphql/${operation.opType}/${field.fieldName}`,
         request: { queryKeys: field.args, bodyKeys: [] },
+        ...(field.aliases.length ? { fieldAliases: field.aliases } : {}),
       });
       if (!sf || !start || !lines) continue;
       for (const selection of field.selections) {

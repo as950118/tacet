@@ -104,3 +104,37 @@ describe("checkContract with GraphQL", () => {
     ]);
   });
 });
+
+describe("checkContract with GraphQL aliases", () => {
+  const STATS = dto("graphql:Stats", { repairCount: t.scalar("Int"), items: t.array(t.dto("graphql:Item")) });
+  const ITEM = dto("graphql:Item", { name: t.scalar("String") });
+  const check = (reads: string[][], fieldAliases = [
+    { path: [], alias: "repairedCount", field: "repairCount" },
+    { path: ["items"], alias: "label", field: "name" },
+  ]) => {
+    const model = new ProjectModel(
+      frontend(
+        [gqlCall("c#stats", "/graphql/query/stats", { fieldAliases })],
+        reads.map((path, i) => access(`r${i}`, "c#stats", path)),
+      ),
+      backend([gqlEndpoint("query", "stats", t.dto("graphql:Stats"))], [STATS, ITEM]),
+    );
+    return checkContract(model).issues.map((i) => [i.code, i.accessId]);
+  };
+
+  it("checks a code read under an alias as the field it aliases", () => {
+    expect(check([["repairedCount"], ["items", "[]", "label"]])).toEqual([]);
+  });
+
+  it("still reports a read the alias map does not explain, and an alias whose target is missing", () => {
+    expect(check([["repairCountt"], ["items", "[]", "nope"]])).toEqual([
+      ["FIELD_NOT_FOUND", "r0"],
+      ["FIELD_NOT_FOUND", "r1"],
+    ]);
+    expect(check([["repairedCount"]], [{ path: [], alias: "repairedCount", field: "gone" }])).toEqual([["FIELD_NOT_FOUND", "r0"]]);
+  });
+
+  it("applies an alias only under the parent it was selected in", () => {
+    expect(check([["label"]])).toEqual([["FIELD_NOT_FOUND", "r0"]]);
+  });
+});
