@@ -35,6 +35,7 @@ import {
 } from "./analyzer.js";
 import type { GraphqlTarget } from "./apollo.js";
 import { extractRoutes } from "./routes.js";
+import { isStaticAssetPattern } from "./endpoint.js";
 import { arrayInsertions, isWriteTarget, spreadWrites, writeThrough } from "./writes.js";
 import {
   VUE_RENDER,
@@ -304,7 +305,8 @@ function extractFrom(root: string, files: SourceFile[], config: TacetConfig): Fr
           if (callee) addTo(invokesByFunction, owner, idOf("fn", callee));
         }
         const target = analyzer.classifyCall(node);
-        if (target) {
+        // The bundle's own files are not backend endpoints (an axios `baseURL` means the request leaves the bundle).
+        if (target && !(target.baseUrl === null && isStaticAssetPattern(target.endpoint.pattern))) {
           const info: ApiCallInfo = {
             id: callIdOf(node),
             endpointPattern: target.endpoint.pattern,

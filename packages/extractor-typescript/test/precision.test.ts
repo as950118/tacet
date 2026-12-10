@@ -99,4 +99,28 @@ export async function f(flag: boolean) {
       expect(g.get("p")).not.toBe(g.get("q"));
     });
   });
+  describe("static assets", () => {
+    it("does not report the bundle's own files as API calls, but keeps real endpoints under assets", () => {
+      const m = extract({
+        "a.ts": `import axios from 'axios';
+import { HttpClient } from '@angular/common/http';
+const api = axios.create({ baseURL: '/api' });
+export class S {
+  constructor(private http: HttpClient) {}
+  load(id: string) {
+    this.http.get('./assets/language/en.json');
+    this.http.get('/assets/version.ini');
+    this.http.get('assets/logo.svg');
+    this.http.get('/assets/' + id);
+    this.http.get('/assets/list');
+    this.http.get('/api/assets/version.json');
+    return Promise.all([axios.get('/assets/version.txt'), axios.get('/assets/tree'), api.get('/assets/x.json'), fetch('/assets/a.png')]);
+  }
+}`,
+      });
+      expect(m.apiCalls.map((c) => c.endpointPattern).sort()).toEqual(
+        ["/api/assets/version.json", "/api/assets/x.json", "/assets/list", "/assets/tree", "/assets/{param}"].sort(),
+      );
+    });
+  });
 });
