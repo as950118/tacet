@@ -1,8 +1,17 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
-import { Node, SyntaxKind, type ObjectLiteralExpression, type SourceFile } from "ts-morph";
+import {
+  Node,
+  SyntaxKind,
+  type ArrayLiteralExpression,
+  type CallExpression,
+  type ClassDeclaration,
+  type ObjectLiteralExpression,
+  type SourceFile,
+} from "ts-morph";
 import type { RouteInfo, RouteSource, SourceLocation, TacetConfig } from "@tacet-api/core";
 import { isFunctionLike, resolveFunctionNode, type FunctionLike } from "./analyzer.js";
+import { decoratorMetadata, isImported, ngModuleImports, strip } from "./angular.js";
 
 export interface RouteContext {
   root: string;
@@ -15,6 +24,8 @@ export interface RouteContext {
   isComponent(fn: FunctionLike): boolean;
   /** The component of a .vue file's generated source, or null for other files. */
   vueComponent(sf: SourceFile): { id: string; name: string } | null;
+  /** The component an Angular `@Component` class declares, or null for any other class. */
+  angularComponent(cls: ClassDeclaration): { id: string; name: string } | null;
 }
 
 const PAGE_DIRS = new Set(["pages", "views", "screens", "routes"]);
@@ -22,7 +33,8 @@ const COMPONENT_PROPS = ["element", "Component", "component", "lazy"];
 const SOURCE_EXT = /\.(tsx|ts|jsx|js)$/;
 
 /**
- * Finds the pages of a frontend: router declarations (React Router JSX and route objects), file-system
+ * Finds the pages of a frontend: router declarations (React Router JSX and route objects, Angular Router
+ * route arrays), file-system
  * routing (Next.js, Remix / React Router framework mode) and `routes` from tacet.config.json. Only when
  * none of these exist are exported components in pages/ views/ screens/ directories taken as pages.
  */
@@ -43,7 +55,9 @@ export function extractRoutes(ctx: RouteContext): RouteInfo[] {
       }
     }
   }
-  for (const object of objects) add(objectRoute(ctx, object, spreads));
+  const angular = angularRoutes(ctx);
+  for (const route of angular.routes) add(route);
+  for (const object of objects) if (!angular.handled.has(object)) add(objectRoute(ctx, object, spreads));
   for (const route of fileSystemRoutes(ctx)) add(route);
   for (const route of configRoutes(ctx)) add(route);
   if (routes.size === 0) for (const route of conventionRoutes(ctx)) add(route);
@@ -156,6 +170,196 @@ function objectRoutePath(object: ObjectLiteralExpression): string | null | undef
   }
   const index = object.getProperty("index");
   return Node.isPropertyAssignment(index) && index.getInitializer()?.getText() === "true" ? "" : undefined;
+}
+
+// ---------------------------------------------------------------------------
+// Angular Router
+// ---------------------------------------------------------------------------
+
+const ROUTER_MODULE = "@angular/router";
+
+/** One route object with its full path: parents and the prefix a lazy module is mounted under included. */
+interface RouteEntry {
+  object: ObjectLiteralExpression;
+  path: string;
+}
+
+/**
+ * Routes of `RouterModule.forRoot(routes)` / `forChild(routes)` / `provideRouter(routes)`, with `routes` an inline
+ * array or a variable (also imported). `children` nest, and a route's `loadChildren` (`'./a/a.module#AModule'` or
+ * `() => import('./a.module').then(m => m.AModule)`) mounts the routes the lazy module declares with `forChild`
+ * under the route's path. A `forChild` array no route loads is an eagerly imported module's: its routes are root routes.
+ * `handled` holds every route object seen, so the generic route-object detection skips them.
+ */
+function angularRoutes(ctx: RouteContext): { routes: RouteInfo[]; handled: Set<Node> } {
+  const roots: ArrayLiteralExpression[] = [];
+  const children: ArrayLiteralExpression[] = [];
+  for (const file of ctx.files) {
+    const text = file.getFullText();
+    if (!text.includes("RouterModule") && !text.includes("provideRouter")) continue;
+    for (const call of file.getDescendantsOfKind(SyntaxKind.CallExpression)) {
+      const kind = routerCall(call);
+      const array = kind ? routeArray(call.getArguments()[0]) : undefined;
+      if (kind && array) (kind === "forChild" ? children : roots).push(array);
+    }
+  }
+  const handled = new Set<Node>();
+  const routes: RouteInfo[] = [];
+  if (roots.length === 0 && children.length === 0) return { routes, handled };
+
+  const mounted = new Set<ArrayLiteralExpression>();
+  for (const array of [...roots, ...children]) {
+    for (const entry of routeEntries(array, "")) for (const lazy of lazyRouteArrays(ctx, entry.object)) mounted.add(lazy);
+  }
+
+  const emitted = new Map<string, number>();
+  const emit = (array: ArrayLiteralExpression, prefix: string, stack: ArrayLiteralExpression[]): void => {
+    for (const entry of routeEntries(array, prefix)) {
+      handled.add(entry.object);
+      const component = angularRouteComponent(ctx, entry.object);
+      if (component) {
+        const location = ctx.locationOf(entry.object);
+        const base = `route:${location.file}:${location.line}:${location.column}`;
+        const count = emitted.get(base) ?? 0;
+        emitted.set(base, count + 1);
+        routes.push({
+          id: count === 0 ? base : `${base}#${count}`,
+          path: entry.path,
+          componentId: component.id,
+          component: component.name,
+          source: "angular-router",
+          file: location.file,
+          location,
+        });
+      }
+      for (const lazy of lazyRouteArrays(ctx, entry.object)) {
+        if (!stack.includes(lazy) && lazy !== array) emit(lazy, entry.path, [...stack, array]);
+      }
+    }
+  };
+  for (const array of [...roots, ...children.filter((a) => !mounted.has(a))]) emit(array, "", []);
+  return { routes, handled };
+}
+
+/** `RouterModule.forRoot(...)` / `forChild(...)` / `provideRouter(...)`: which kind of route array its argument is. */
+function routerCall(call: CallExpression): "forRoot" | "forChild" | null {
+  const callee = call.getExpression();
+  if (Node.isIdentifier(callee)) return isImported(callee, "provideRouter", ROUTER_MODULE) ? "forRoot" : null;
+  if (!Node.isPropertyAccessExpression(callee) || !isImported(callee.getExpression(), "RouterModule", ROUTER_MODULE)) return null;
+  const name = callee.getName();
+  return name === "forRoot" || name === "forChild" ? name : null;
+}
+
+/** An inline route array, or the variable holding one (`const routes: Routes = [...]`, also imported). */
+function routeArray(expr: Node | undefined): ArrayLiteralExpression | undefined {
+  if (!expr) return undefined;
+  const e = unwrapParens(expr);
+  if (Node.isArrayLiteralExpression(e)) return e;
+  const decl = declarationOf(e);
+  const init = Node.isVariableDeclaration(decl) ? decl.getInitializer() : undefined;
+  const value = init ? unwrapParens(init) : undefined;
+  return Node.isArrayLiteralExpression(value) ? value : undefined;
+}
+
+/** The route objects of an array: nested `children` and spread arrays included, each with its full path. */
+function routeEntries(array: ArrayLiteralExpression, prefix: string, seen = new Set<Node>()): RouteEntry[] {
+  if (seen.has(array)) return [];
+  seen.add(array);
+  const entries: RouteEntry[] = [];
+  for (const element of array.getElements()) {
+    if (Node.isSpreadElement(element)) {
+      const inner = routeArray(element.getExpression());
+      if (inner) entries.push(...routeEntries(inner, prefix, seen));
+      continue;
+    }
+    if (!Node.isObjectLiteralExpression(element)) continue;
+    const path = element.getProperty("path");
+    const own = Node.isPropertyAssignment(path) ? literal(path.getInitializer()) : "";
+    const full = joinRoute([prefix, own]);
+    entries.push({ object: element, path: full });
+    const nested = element.getProperty("children");
+    const nestedArray = Node.isPropertyAssignment(nested) ? routeArray(nested.getInitializer()) : undefined;
+    if (nestedArray) entries.push(...routeEntries(nestedArray, full, seen));
+  }
+  return entries;
+}
+
+/** The route's page: `component: X`, or the class a `loadComponent: () => import(...)` names. */
+function angularRouteComponent(ctx: RouteContext, object: ObjectLiteralExpression): { id: string; name: string } | null {
+  const component = object.getProperty("component");
+  const direct = Node.isPropertyAssignment(component) ? component.getInitializer() : undefined;
+  if (direct) {
+    const symbol = direct.getSymbol();
+    const decl = (symbol?.isAlias() ? symbol.getAliasedSymbol() ?? symbol : symbol)?.getDeclarations()[0];
+    return Node.isClassDeclaration(decl) ? ctx.angularComponent(decl) : null;
+  }
+  const lazy = object.getProperty("loadComponent");
+  const target = Node.isPropertyAssignment(lazy) ? lazyImport(ctx, lazy.getInitializer()) : null;
+  const cls = target?.name ? target.file.getClass(target.name) : undefined;
+  return cls ? ctx.angularComponent(cls) : null;
+}
+
+/** The route arrays a route's `loadChildren` brings in: a lazy module's `forChild` routes, or an exported routes array. */
+function lazyRouteArrays(ctx: RouteContext, object: ObjectLiteralExpression): ArrayLiteralExpression[] {
+  const prop = object.getProperty("loadChildren");
+  const target = Node.isPropertyAssignment(prop) ? lazyImport(ctx, prop.getInitializer()) : null;
+  if (!target) return [];
+  const { file, name } = target;
+  const cls = name ? file.getClass(name) : file.getClasses().find((c) => decoratorMetadata(c, "NgModule"));
+  if (cls) return moduleRouteArrays(cls, new Set());
+  const exported = name ? file.getVariableDeclaration(name)?.getInitializer() : file.getExportAssignment((e) => !e.isExportEquals())?.getExpression();
+  const array = routeArray(exported);
+  return array ? [array] : [];
+}
+
+/** Route arrays an NgModule declares itself or through the modules it imports (`AnalysisRoutingModule`). */
+function moduleRouteArrays(cls: ClassDeclaration, seen: Set<ClassDeclaration>): ArrayLiteralExpression[] {
+  if (seen.has(cls)) return [];
+  seen.add(cls);
+  const arrays: ArrayLiteralExpression[] = [];
+  for (const element of ngModuleImports(cls)) {
+    const imported = strip(element);
+    if (Node.isCallExpression(imported)) {
+      const array = routerCall(imported) ? routeArray(imported.getArguments()[0]) : undefined;
+      if (array) arrays.push(array);
+    } else if (Node.isIdentifier(imported)) {
+      const symbol = imported.getSymbol();
+      const decl = (symbol?.isAlias() ? symbol.getAliasedSymbol() ?? symbol : symbol)?.getDeclarations()[0];
+      if (Node.isClassDeclaration(decl)) arrays.push(...moduleRouteArrays(decl, seen));
+    }
+  }
+  return arrays;
+}
+
+/**
+ * The file and exported name behind a lazy reference: `'./a/a.module#AModule'` (Angular up to 7) or
+ * `() => import('./a.module').then(m => m.AModule)`. No name means the default export or the file's only module.
+ */
+function lazyImport(ctx: RouteContext, value: Node | undefined): { file: SourceFile; name: string | null } | null {
+  if (!value) return null;
+  const init = unwrapParens(value);
+  const text = literal(init);
+  if (text !== null) {
+    const [specifier, name] = text.split("#");
+    const file = moduleFile(ctx, init.getSourceFile(), specifier);
+    return file ? { file, name: name || null } : null;
+  }
+  if (!isFunctionLike(init)) return null;
+  const importCall = importedModule(init);
+  if (!importCall || !Node.isCallExpression(importCall)) return null;
+  const file = moduleFile(ctx, init.getSourceFile(), literal(importCall.getArguments()[0]));
+  if (!file) return null;
+  const then = init
+    .getDescendantsOfKind(SyntaxKind.CallExpression)
+    .find((c) => {
+      const callee = c.getExpression();
+      return Node.isPropertyAccessExpression(callee) && callee.getName() === "then";
+    });
+  const callback = then?.getArguments()[0];
+  const body = callback && isFunctionLike(callback) ? callback.getBody() : undefined;
+  const result = body && Node.isBlock(body) ? undefined : body;
+  const name = Node.isPropertyAccessExpression(result) ? result.getName() : null;
+  return { file, name: name === "default" ? null : name };
 }
 
 // ---------------------------------------------------------------------------
@@ -365,20 +569,23 @@ function importedModule(fn: FunctionLike): Node | null {
 
 function lazyModuleComponent(ctx: RouteContext, importCall: Node, name: string | null): ResolvedComponent | null {
   if (!Node.isCallExpression(importCall)) return null;
-  const specifier = literal(importCall.getArguments()[0]);
-  if (!specifier?.startsWith(".")) return null;
-  const from = ctx.rel(importCall.getSourceFile());
-  const base = posix.normalize(posix.join(posix.dirname(from), specifier)).replace(SOURCE_EXT, "");
-  const candidates = base.endsWith(".vue")
-    ? [base]
-    : [".tsx", ".ts", ".jsx", ".js", "/index.tsx", "/index.ts"].map((ext) => base + ext);
-  const sf = ctx.files.find((f) => candidates.includes(ctx.rel(f)));
+  const sf = moduleFile(ctx, importCall.getSourceFile(), literal(importCall.getArguments()[0]));
   if (!sf) return null;
   const vue = vueComponent(ctx, sf);
   if (vue) return vue;
   const component = defaultExportComponent(ctx, sf) ?? namedComponent(ctx, sf, "Component");
   if (!component) return null;
   return { ...component, name: name ?? (component.name === "Component" ? defaultName(ctx.rel(sf)) : component.name) };
+}
+
+/** The project file a relative import specifier (`./pages/Users`, `./users.vue`) names, as seen from `from`. */
+function moduleFile(ctx: RouteContext, from: SourceFile, specifier: string | null | undefined): SourceFile | undefined {
+  if (!specifier?.startsWith(".")) return undefined;
+  const base = posix.normalize(posix.join(posix.dirname(ctx.rel(from)), specifier)).replace(SOURCE_EXT, "");
+  const candidates = base.endsWith(".vue")
+    ? [base]
+    : [".tsx", ".ts", ".jsx", ".js", "/index.tsx", "/index.ts"].map((ext) => base + ext);
+  return ctx.files.find((f) => candidates.includes(ctx.rel(f)));
 }
 
 function defaultExportComponent(ctx: RouteContext, sf: SourceFile): ResolvedComponent | null {

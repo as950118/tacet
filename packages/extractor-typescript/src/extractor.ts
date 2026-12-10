@@ -6,6 +6,7 @@ import {
   SyntaxKind,
   ts,
   type CallExpression,
+  type ClassDeclaration,
   type ElementAccessExpression,
   type PropertyAccessExpression,
   type ResolutionHost,
@@ -21,6 +22,8 @@ import {
   type PropertyAccessInfo,
   type SourceLocation,
 } from "@tacet-api/core";
+import { addAngularTemplates, type AngularTemplateSource } from "./angular-template.js";
+import { ANGULAR_ASYNC, ANGULAR_PIPE, isAngularComponent } from "./angular.js";
 import {
   DataFlowAnalyzer,
   isBody,
@@ -46,6 +49,13 @@ const vueSourceFiles = new WeakSet<SourceFile>();
 
 export function isVueSourceFile(sf: SourceFile): boolean {
   return vueSourceFiles.has(sf);
+}
+
+/** In-memory TypeScript files generated from Angular component templates (see angular-template.ts). */
+const angularTemplates = new WeakMap<SourceFile, AngularTemplateSource>();
+
+function addAngularFiles(project: Project): SourceFile[] {
+  return addAngularTemplates(project, (file, template) => angularTemplates.set(file, template));
 }
 
 const MAX_CODE_LENGTH = 200;
@@ -76,6 +86,9 @@ export function extractTypeScriptManifest(
  * unchanged files keep their parsed ASTs.
  */
 export class TypeScriptProject {
+  /** Generated files of Angular component templates; rebuilt whenever a component or template changes. */
+  private angularFiles: SourceFile[] = [];
+
   private constructor(
     readonly root: string,
     private readonly project: Project,
@@ -84,13 +97,20 @@ export class TypeScriptProject {
 
   static load(rootDir: string, config: TacetConfig = {}): TypeScriptProject {
     const root = resolve(rootDir);
-    return new TypeScriptProject(root, loadProject(root), config);
+    const loaded = new TypeScriptProject(root, loadProject(root), config);
+    loaded.angularFiles = addAngularFiles(loaded.project);
+    return loaded;
   }
 
   /** Re-reads files from disk, picking up edits, new files and deletions. Paths may be relative to the root. */
   refresh(paths: string[]): void {
+    let templatesChanged = false;
     for (const path of paths) {
       const absolute = isAbsolute(path) ? path : join(this.root, path);
+      if (absolute.endsWith(".html")) {
+        templatesChanged = true;
+        continue;
+      }
       if (absolute.endsWith(".vue")) {
         if (existsSync(absolute)) addVueFile(this.project, absolute);
         else this.project.getSourceFile(vueVirtualPath(absolute))?.delete();
@@ -104,6 +124,11 @@ export class TypeScriptProject {
       } else if (isSourcePath(absolute)) {
         this.project.addSourceFileAtPath(absolute);
       }
+      templatesChanged ||= this.angularFiles.length > 0 || !!this.project.getSourceFile(absolute)?.getFullText().includes("@Component");
+    }
+    if (templatesChanged) {
+      for (const file of this.angularFiles) this.project.removeSourceFile(file);
+      this.angularFiles = addAngularFiles(this.project);
     }
   }
 
@@ -113,11 +138,21 @@ export class TypeScriptProject {
 }
 
 function extractFrom(root: string, files: SourceFile[], config: TacetConfig): FrontendManifest {
+  const relPath = (path: string): string => relative(root, path).split(sep).join("/");
   const rel = (sf: SourceFile): string => {
     const path = sf.getFilePath();
-    // A .vue file is analyzed as an in-memory `X.vue.ts`; report it as the .vue file.
-    const shown = vueSourceFiles.has(sf) ? path.slice(0, -3) : path;
-    return relative(root, shown).split(sep).join("/");
+    // A .vue file is analyzed as an in-memory `X.vue.ts`; report it as the .vue file. An Angular template is
+    // analyzed as `X.html.__tacet.ts` (or `X.ts.__tacet.ts` when inline); report it as the template's own file.
+    const shown = vueSourceFiles.has(sf) ? path.slice(0, -3) : angularTemplates.get(sf)?.displayPath ?? path;
+    return relPath(shown);
+  };
+  const angularClassId = (cls: ClassDeclaration): string => `fn:${rel(cls.getSourceFile())}:${cls.getName()}`;
+  /** The component whose code `node` belongs to when it is outside every function: its template, or its class body. */
+  const angularComponentIdOf = (node: Node): string | null => {
+    const template = angularTemplates.get(node.getSourceFile());
+    if (template) return `fn:${relPath(template.componentFile)}:${template.className}`;
+    const cls = Node.isClassDeclaration(node) ? node : node.getFirstAncestor(Node.isClassDeclaration);
+    return cls?.getName() && isAngularComponent(cls) ? angularClassId(cls) : null;
   };
 
   const locationOf = (node: Node): SourceLocation => ({
@@ -138,7 +173,8 @@ function extractFrom(root: string, files: SourceFile[], config: TacetConfig): Fr
     const fn = isFunctionLike(node) ? node : node.getFirstAncestor(isFunctionLike);
     if (fn) return idOf("fn", fn);
     // Module-level code of a .vue file (script setup, template) belongs to the component.
-    return vueSourceFiles.has(node.getSourceFile()) ? vueComponentFunctionId(rel(node.getSourceFile())) : null;
+    if (vueSourceFiles.has(node.getSourceFile())) return vueComponentFunctionId(rel(node.getSourceFile()));
+    return angularComponentIdOf(node);
   };
   /** The component a value passed to `__tacetRender` refers to: a Vue component or a function component. */
   const renderedComponentId = (expr: Node | undefined): string | null => {
@@ -147,12 +183,14 @@ function extractFrom(root: string, files: SourceFile[], config: TacetConfig): Fr
     if (fn) return idOf("fn", fn);
     const symbol = expr.getSymbol();
     const decl = (symbol?.isAlias() ? symbol.getAliasedSymbol() ?? symbol : symbol)?.getDeclarations()[0];
+    if (Node.isClassDeclaration(decl) && decl.getName() && isAngularComponent(decl)) return angularClassId(decl);
     const sf = decl?.getSourceFile();
     return sf && vueSourceFiles.has(sf) ? vueComponentFunctionId(rel(sf)) : null;
   };
 
   const analyzer = new DataFlowAnalyzer(config, callIdOf, loadEnv(root, config));
-  analyzer.propagate(files);
+  // A value crosses a template, a child's input and its template: more hops than one pass in file order covers.
+  analyzer.propagate(files, files.some((f) => angularTemplates.has(f)) ? 5 : 2);
 
   const manifest: FrontendManifest = {
     language: "typescript",
@@ -180,6 +218,14 @@ function extractFrom(root: string, files: SourceFile[], config: TacetConfig): Fr
       code: truncate(code),
       ...fallbackGroupOf(node, idOf),
     });
+  };
+
+  // Shared across files: an Angular component's code is split between its class file and its template file.
+  const callsByFunction = new Map<string, Set<string>>();
+  const invokesByFunction = new Map<string, Set<string>>();
+  const rendersByFunction = new Map<string, Set<string>>();
+  const addTo = (map: Map<string, Set<string>>, owner: string, value: string): void => {
+    (map.get(owner) ?? map.set(owner, new Set()).get(owner)!).add(value);
   };
 
   /** An Apollo call: one api call per root field of its operation, plus the fields its selection sets read. */
@@ -226,14 +272,10 @@ function extractFrom(root: string, files: SourceFile[], config: TacetConfig): Fr
   };
 
   for (const file of files) {
-    manifest.files.push(fileInfo(file, rel, locationOf));
-
-    const callsByFunction = new Map<string, Set<string>>();
-    const invokesByFunction = new Map<string, Set<string>>();
-    const rendersByFunction = new Map<string, Set<string>>();
-    const addTo = (map: Map<string, Set<string>>, owner: string, value: string): void => {
-      (map.get(owner) ?? map.set(owner, new Set()).get(owner)!).add(value);
-    };
+    const template = angularTemplates.get(file);
+    // A template in its own .html file is a file of the project; an inline one is part of its component's file.
+    if (!template) manifest.files.push(fileInfo(file, rel, locationOf));
+    else if (template.separateFile) manifest.files.push({ path: rel(file), imports: [], exports: [] });
     file.forEachDescendant((node) => {
       if (Node.isJsxOpeningElement(node) || Node.isJsxSelfClosingElement(node)) {
         const owner = functionIdOf(node);
@@ -247,7 +289,8 @@ function extractFrom(root: string, files: SourceFile[], config: TacetConfig): Fr
       } else if (Node.isCallExpression(node)) {
         const owner = functionIdOf(node);
         if (owner) {
-          addTo(callsByFunction, owner, truncate(node.getExpression().getText()));
+          const calleeText = node.getExpression().getText();
+          if (calleeText !== ANGULAR_ASYNC && calleeText !== ANGULAR_PIPE) addTo(callsByFunction, owner, truncate(calleeText));
           const callee = resolveFunctionNode(node.getExpression());
           if (callee) addTo(invokesByFunction, owner, idOf("fn", callee));
         }
@@ -325,6 +368,28 @@ function extractFrom(root: string, files: SourceFile[], config: TacetConfig): Fr
     }
   }
 
+  // An Angular component has no function node: its class stands in for it, owning its methods and its template.
+  for (const file of files) {
+    for (const cls of file.getClasses()) {
+      const name = cls.getName();
+      if (!name || !isAngularComponent(cls)) continue;
+      const id = angularClassId(cls);
+      manifest.functions.push({
+        id,
+        name,
+        file: rel(file),
+        params: [],
+        returnType: null,
+        calls: [...(callsByFunction.get(id) ?? [])],
+        location: locationOf(cls),
+        containingComponent: name,
+        parentId: null,
+        invokes: [...(invokesByFunction.get(id) ?? [])].filter((target) => target !== id),
+        renders: [...(rendersByFunction.get(id) ?? [])].filter((target) => target !== id),
+      });
+    }
+  }
+
   for (const access of analyzer.recordedDestructuringAccesses) {
     recordAccess(access.node, access.value, access.object, firstLine(access.code));
   }
@@ -338,6 +403,7 @@ function extractFrom(root: string, files: SourceFile[], config: TacetConfig): Fr
     functionId: (fn) => idOf("fn", fn),
     functionName,
     isComponent,
+    angularComponent: (cls) => (cls.getName() && isAngularComponent(cls) ? { id: angularClassId(cls), name: cls.getName()! } : null),
     vueComponent: (sf) =>
       vueSourceFiles.has(sf) ? { id: vueComponentFunctionId(rel(sf)), name: vueComponentName(sf.getFilePath()) } : null,
   });
@@ -653,6 +719,10 @@ function componentOf(node: Node): string | null {
     fn = fn.getFirstAncestor(isFunctionLike);
   }
   const file = node.getSourceFile();
+  const template = angularTemplates.get(file);
+  if (template) return template.className;
+  const cls = Node.isClassDeclaration(node) ? node : node.getFirstAncestor(Node.isClassDeclaration);
+  if (cls?.getName() && isAngularComponent(cls)) return cls.getName()!;
   return vueSourceFiles.has(file) ? vueComponentName(file.getFilePath()) : null;
 }
 

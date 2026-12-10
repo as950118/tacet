@@ -5,6 +5,7 @@ import { ts } from "ts-morph";
  * Helpers the generated template code calls. The analyzer gives them meaning:
  * - UNREF(x):            template auto-unwrapping of a ref (`{{ user.name }}` reads `user.value.name`)
  * - RENDER(Comp, props): `<Comp :user="user" />` passes `user` to Comp's `defineProps`
+ *                        (Angular templates use it too: `<app-card [job]="row">` passes `row` to the `@Input() job`)
  * - DEFINE_PROPS():      the props object of a component that calls `defineProps` without assigning it
  */
 export const VUE_UNREF = "__tacetUnref";
