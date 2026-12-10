@@ -238,7 +238,7 @@ import와 tsconfig `paths`를 거쳐 따라간다: `SystemConfig.API_SERVER_ROOT
 **값 wrapper**: React Query/SWR 결과(`.data`), Vue Query 결과(`.data`가 ref), Vue `ref`/`computed`/`toRef`(`.value`),
 `x.value = res.data` 대입을 추적한다. `a ?? b`/`a || b`는 왼쪽을, `a && b`는 오른쪽을 값으로 본다.
 `a.metaData ?? a.meta_data`처럼 `??`/`||` 체인의 피연산자인 읽기는 `fallbackGroup`으로 묶여, 체인 중 하나라도 응답에 있으면
-나머지는 `FALLBACK_FIELD_NOT_FOUND`(info)로 보고된다. 같은 수신자의 필드를 한 삼항식(중첩 포함) 안에서 읽는 `job.a ? job.a + '' : job.b + ''`도 한 그룹이다(수신자가 다르면 따로 검사하고, 그룹의 모든 읽기가 응답에 없으면 오류로 남는다). 비교식·템플릿 리터럴은 묶지 않는다: `item.type === item.mailMessage`나 `` `${job.machines}_${job.jobId}` ``의 오타를 같은 식의 멀쩡한 필드가 가려 버리기 때문이다.
+나머지는 `FALLBACK_FIELD_NOT_FOUND`(info)로 보고된다. 조건이 한쪽 가지의 필드를 검사하는 삼항식(`job.a ? job.a + '' : job.b + ''`, `job.a != null ? job.a : job.b`, 중첩 포함)의 같은 수신자 읽기도 한 그룹이다(수신자가 다르면 따로 검사하고, 그룹의 모든 읽기가 응답에 없으면 오류로 남는다). 조건이 다른 필드인 `job.done ? job.finishedAt : job.startedAt`이나 `job.isActive ? job.name : '-'`은 서로 다른 값 중 하나를 고르는 식이므로 묶지 않는다. 비교식·템플릿 리터럴은 묶지 않는다: `item.type === item.mailMessage`나 `` `${job.machines}_${job.jobId}` ``의 오타를 같은 식의 멀쩡한 필드가 가려 버리기 때문이다.
 정적 파일 URL: `assets` 아래에서 `.json`/`.ini`/`.svg` 같은 정적 파일 확장자로 끝나는 URL(`./assets/language/en.json`, axios `baseURL` 없음)은 번들 안의 파일이라 extractor가 API 호출로 기록하지 않는다(확장자 없는 `/assets/{id}`는 API 호출이다).
 
 ## 5. Java API 분석 방법 (Phase 2, 구현됨)

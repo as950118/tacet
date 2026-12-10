@@ -189,4 +189,23 @@ export async function counter() {
       ]);
     });
   });
+  describe("conditionals", () => {
+    it("checks a branch on its own unless the condition tests the field of the other branch", () => {
+      const issues = check({
+        "src/a.ts": `export async function f() {
+  const res = await fetch("/api/jobs/1");
+  const job = await res.json();
+  const typo = job.done ? job.finishedAt : job.startedAtt;
+  const removed = job.isActive ? job.name : "-";
+  const fallback = job.startedAt ? job.startedAt : job.startAt;
+  return [typo, removed, fallback];
+}`,
+      });
+      expect(issues).toEqual([
+        "error FIELD_NOT_FOUND src/a.ts:4",
+        "error FIELD_NOT_FOUND src/a.ts:5",
+        "info FALLBACK_FIELD_NOT_FOUND src/a.ts:6",
+      ]);
+    });
+  });
 });
