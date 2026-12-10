@@ -27,7 +27,7 @@ describe("Angular components, templates and router (synthetic app)", () => {
 
   const lineOf = (source: string, text: string) => source.split("\n").findIndex((l) => l.includes(text)) + 1;
   const reads = (m: FrontendManifest, file: string) =>
-    m.propertyAccesses.filter((a) => a.file === file).map((a) => `${a.location.line}: ${a.path.join(".")}`);
+    m.propertyAccesses.filter((a) => a.file === file && a.mode !== "write").map((a) => `${a.location.line}: ${a.path.join(".")}`);
 
   const service = `import { Injectable } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
@@ -282,6 +282,8 @@ export class ChildComponent {
       expect(parent("@for")).toEqual(["[].id", "[].label"]);
       expect(parent("@if")).toEqual(["[]", "[].note"]);
       expect(parent("first?.hint")).toEqual(["[].hint", "[]", "[].m1", "[].m2"]);
+      // `(click)="first.clicked = $event"` writes a client-side field on the response element.
+      expect(m().propertyAccesses.filter((a) => a.file === file && a.mode === "write").map((a) => a.path.join("."))).toEqual(["[].clicked"]);
       // `item` of <ng-template let-item>, `f` of #f and `a` (a member holding no API data) carry nothing.
       expect(parent("let-item")).toEqual([]);
       // `mark(first)` binds the method's parameter to the template argument.
