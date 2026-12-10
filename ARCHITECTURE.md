@@ -151,7 +151,7 @@ kind를 감싸는 container(`wrappers`)는 `query`(`.data`), `vueQuery`, `ref`(`
   Observable이 새 stream), `tap`(콜백에 값을 묶고 통과), `filter/take/first/takeUntil/catchError/finalize/shareReplay/share/
   distinctUntilChanged/debounceTime/delay/retry/startWith`(통과). `rxjs`에서 import하지 않았거나 표에 없는 연산자를 만나면
   추적을 끊는다(추측하지 않음).
-- Class 상태: `this.rows = res.items`는 class property의 symbol에 값을 묶고(`obj.x = v`도 `x`가 class property일 때), 다른 메서드의
+- Class 상태: `this.rows = res.items`는 class property의 symbol에 값을 묶고(쓰기·읽기 모두 `this.x`만; `p.x = v`처럼 다른 receiver는 공용 모델 클래스를 앱 전체로 엮으므로 묶지 않는다), 다른 메서드의
   `this.rows.forEach(r => r.name)`이 그 값을 읽는다. property 초기화(`jobs$ = this.service.getJobs()`)도 같다. 인스턴스를 구분하지
   않는다. 대입의 왼쪽(`this.rows = ...`)은 읽기로 기록하지 않는다.
 

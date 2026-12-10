@@ -157,6 +157,15 @@ export class DataFlowAnalyzer {
     return target;
   }
 
+  /**
+   * Value bound to the class property a member access names, whatever its receiver. `evaluate` only calls this for
+   * `this.x`; a caller that knows the receiver is the owning instance (an Angular template's `__ctx`) calls it directly.
+   */
+  readClassProperty(access: import("ts-morph").PropertyAccessExpression): TrackedValue | null {
+    const property = classPropertySymbol(access);
+    return property ? this.env.get(property) ?? null : null;
+  }
+
   evaluate(expr: Node): TrackedValue | null {
     const e = unwrap(expr);
     if (Node.isIdentifier(e)) {
@@ -169,8 +178,7 @@ export class DataFlowAnalyzer {
       if (props) return props.get(e.getName()) ?? null;
       const baseValue = this.evaluate(base);
       if (baseValue) return step(baseValue, e.getName());
-      const property = classPropertySymbol(e);
-      return property ? this.env.get(property) ?? null : null;
+      return Node.isThisExpression(unwrap(base)) ? this.readClassProperty(e) : null;
     }
     if (Node.isElementAccessExpression(e)) {
       const arg = e.getArgumentExpression();
@@ -218,9 +226,10 @@ export class DataFlowAnalyzer {
       Node.isPropertyAccessExpression(node.getLeft())
     ) {
       const left = node.getLeft() as import("ts-morph").PropertyAccessExpression;
-      const property = classPropertySymbol(left);
+      const property = Node.isThisExpression(unwrap(left.getExpression())) ? classPropertySymbol(left) : undefined;
       if (property) {
-        // Angular: `this.rows = res.items` carries the value to every read of the class property.
+        // Angular: `this.rows = res.items` carries the value to every read of `this.rows`. Other receivers (`p.x = v`
+        // on a shared model class) would link every instance in the app, so they bind nothing.
         const value = this.evaluate(node.getRight());
         if (value) this.env.set(property, value);
         return;

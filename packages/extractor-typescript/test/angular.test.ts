@@ -373,6 +373,29 @@ declare function myOperator(): any; declare function first(): any;`,
       expect(pathsAt(m, "src/app/jobs.component.ts", lineOf(src, "this.total = d.total"))).toEqual(["data.total"]);
     });
 
+    it("does not bind a shared model class property through a non-this receiver", () => {
+      const model = `export class ParamsModel { grpType = ''; }`;
+      const service = `import { HttpClient } from '@angular/common/http';
+import { ParamsModel } from './params.model';
+export class ParamsService {
+  constructor(private http: HttpClient) {}
+  save(formData: FormData) {
+    this.http.post('/api/params', formData).subscribe((res: any) => {
+      const p: ParamsModel = new ParamsModel();
+      p.grpType = res['grpType'];
+    });
+  }
+}`;
+      const other = `import { Subject } from 'rxjs';
+import { ParamsModel } from './params.model';
+export class Other {
+  s$ = new Subject<ParamsModel>();
+  run() { this.s$.subscribe((value: ParamsModel) => { if (value.grpType === 'U') { return 1; } }); }
+}`;
+      const m = extract({ "params.model.ts": model, "params.service.ts": service, "z-other.ts": other });
+      expect(m.propertyAccesses.filter((a) => a.file === "z-other.ts")).toEqual([]);
+    });
+
     it("does not report observable reads of a response body", () => {
       const src = component(`  load() {
     const stream = this.jobService.getJobs({ page: 1, size: 10 });
