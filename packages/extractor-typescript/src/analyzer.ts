@@ -139,6 +139,21 @@ function isNumberLike(type: import("ts-morph").Type): boolean {
   return members.every((t) => (t.getFlags() & ts.TypeFlags.NumberLike) !== 0);
 }
 
+/** An index naming a field Tacet cannot know: neither a string literal nor a number (`row[key]`, a map lookup). */
+function isDynamicKey(arg: Node): boolean {
+  return !Node.isStringLiteral(arg) && !Node.isNoSubstitutionTemplateLiteral(arg) && !isNumberLike(arg.getType());
+}
+
+/** The receiver of the innermost dynamic-key access in a member chain (`data.lookup` for `data.lookup[key].x`). */
+function dynamicKeyBase(expr: Node): Node | null {
+  let base: Node | null = null;
+  for (let e = unwrap(expr); Node.isPropertyAccessExpression(e) || Node.isElementAccessExpression(e); e = unwrap(e.getExpression())) {
+    const arg = Node.isElementAccessExpression(e) ? e.getArgumentExpression() : undefined;
+    if (arg && isDynamicKey(arg)) base = e.getExpression();
+  }
+  return base;
+}
+
 export function nodeLocation(node: Node): { line: number; column: number } {
   return node.getSourceFile().getLineAndColumnAtPos(node.getStart());
 }
@@ -207,6 +222,18 @@ export class DataFlowAnalyzer {
     return property ? this.env.get(property) ?? null : null;
   }
 
+  /**
+   * The field a member chain reads: the whole chain, or the part before the first key Tacet cannot know
+   * (`data.lookup[key].x` reads `data.lookup`, so `lookup` is still checked; nothing past the key is).
+   */
+  evaluateRead(expr: Node): { node: Node; value: TrackedValue } | null {
+    const value = this.evaluate(expr);
+    if (value) return { node: expr, value };
+    const base = dynamicKeyBase(expr);
+    const baseValue = base ? this.evaluate(base) : null;
+    return base && baseValue ? { node: base, value: baseValue } : null;
+  }
+
   evaluate(expr: Node): TrackedValue | null {
     const e = unwrap(expr);
     if (Node.isIdentifier(e)) {
@@ -230,7 +257,7 @@ export class DataFlowAnalyzer {
         return step(base, arg.getLiteralValue());
       }
       // `rows[i]` is an element; `row[key]` or a map lookup names a field Tacet cannot know, so tracking ends.
-      return arg && isNumberLike(arg.getType()) ? step(base, "[]") : null;
+      return arg && !isDynamicKey(arg) ? step(base, "[]") : null;
     }
     if (Node.isCallExpression(e)) return this.evaluateCall(e);
     if (Node.isConditionalExpression(e)) {

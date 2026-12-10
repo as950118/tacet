@@ -31,7 +31,7 @@ describe("extractor precision", () => {
       .sort();
 
   describe("element access", () => {
-    it("keeps `[]` for a numeric index and ends tracking for a string key", () => {
+    it("keeps `[]` for a numeric index, and for a string key reads up to the key and no further", () => {
       const m = extract({
         "a.ts": `import axios from 'axios';
 export async function f(key: string, i: number, any: any) {
@@ -52,7 +52,19 @@ export async function f(key: string, i: number, any: any) {
       expect(reads).toContain("rows.[].label@10");
       expect(reads.filter((r) => /lookup\.\[\]/.test(r))).toEqual([]);
       expect(reads.filter((r) => /^rows\.\[\]\.\[\]/.test(r))).toEqual([]);
-      expect(reads.filter((r) => /@(6|7|8)$/.test(r))).toEqual([]);
+      expect(reads.filter((r) => /@(6|7|8)$/.test(r))).toEqual(["lookup@6", "lookup@7", "lookup@8"]);
+      expect(reads).toContain("rows.[]@9");
+    });
+
+    it("stops a chain at a string key: nothing past it is read", () => {
+      const m = extract({
+        "a.ts": `import axios from 'axios';
+export async function f(key: string) {
+  const { data } = await axios.get('/api/items');
+  return data.groups.byId[key].members[0].name;
+}`,
+      });
+      expect(summarize(m)).toEqual(["groups.byId@4"]);
     });
   });
   describe("alternative reads", () => {

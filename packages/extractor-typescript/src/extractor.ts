@@ -352,9 +352,9 @@ function extractFrom(root: string, files: SourceFile[], config: TacetConfig): Fr
           Node.isCallExpression(parent) && parent.getExpression() === node
             ? (node as PropertyAccessExpression | ElementAccessExpression).getExpression()
             : node;
-        const value = analyzer.evaluate(target);
-        if (isBody(value) && value.path.length > 0) {
-          recordAccess(target, value, memberRoot(target).getText(), target.getText());
+        const read = analyzer.evaluateRead(target);
+        if (read && isBody(read.value) && read.value.path.length > 0) {
+          recordAccess(read.node, read.value, memberRoot(read.node).getText(), read.node.getText());
         }
       }
     });
