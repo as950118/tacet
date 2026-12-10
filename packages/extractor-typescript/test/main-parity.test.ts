@@ -79,4 +79,64 @@ export function c(s: string) {
       expect(issues.every((i) => i.startsWith("error FIELD_NOT_FOUND"))).toBe(true);
     });
   });
+
+  describe("fields the frontend writes", () => {
+    it("still reads a field it rewrites from itself, or updates in place", () => {
+      const issues = check({
+        "src/a.ts": `export async function normalize() {
+  const res = await fetch("/api/jobs/1");
+  const job = await res.json();
+  job.finishedAtt = new Date(job.finishedAtt).toISOString();
+  return job.finishedAtt;
+}
+export async function counter() {
+  const res = await fetch("/api/jobs/2");
+  const job = await res.json();
+  job.retryCount++;
+  job.attempts += 1;
+  return [job.retryCount, job.attempts];
+}`,
+      });
+      expect(issues.filter((i) => / src\/a\.ts:1\d$/.test(i))).toEqual([
+        "error FIELD_NOT_FOUND src/a.ts:10",
+        "error FIELD_NOT_FOUND src/a.ts:11",
+        "error FIELD_NOT_FOUND src/a.ts:12",
+        "error FIELD_NOT_FOUND src/a.ts:12",
+      ]);
+      expect(issues.filter((i) => / src\/a\.ts:[45]$/.test(i)).map((i) => i.replace(/^\w+ /, ""))).toEqual([
+        "FIELD_NOT_FOUND src/a.ts:4",
+        "FIELD_NOT_FOUND src/a.ts:4",
+        "FIELD_NOT_FOUND src/a.ts:5",
+      ]);
+    });
+
+    it("does not count a key of a new object spread from the response as a field of the response", () => {
+      const issues = check({
+        "src/a.ts": `export async function edit(value: string) {
+  const res = await fetch("/api/jobs/3");
+  const job = await res.json();
+  const next = { ...job, nmae: value };
+  return [job.nmae, next];
+}`,
+      });
+      expect(issues).toEqual(["error FIELD_NOT_FOUND src/a.ts:5"]);
+    });
+
+    it("still excuses a field the frontend assigns, pushes, or stores back through a spread copy", () => {
+      const issues = check({
+        "src/a.ts": `export async function f() {
+  const res = await fetch("/api/jobs/1");
+  const job = await res.json();
+  job.isChecked = true;
+  const lres = await fetch("/api/lists/1");
+  const list = await lres.json();
+  list.items.push({ itemName: "etc." });
+  list.items = list.items.map((item: any) => ({ ...item, isDisplay: true }));
+  return [job.isChecked, list.items[0].itemName, list.items[0].isDisplay];
+}`,
+      });
+      expect(issues.filter((i) => !i.startsWith("info CLIENT_FIELD"))).toEqual([]);
+      expect(issues).toHaveLength(3);
+    });
+  });
 });

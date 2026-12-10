@@ -112,8 +112,11 @@ GraphQL: GraphQL 연산은 별도 protocol의 endpoint로 모델링한다. `Endp
 읽기로, 리스트 위치를 알려주지 않으므로 경로에 `"[]"`가 없다. 세 필드는 index store의 `json` 컬럼에 객체째 저장되어 마이그레이션이 필요 없다.
 
 Client write: `PropertyAccessInfo.mode`는 `"read" | "write"`(없으면 `read`)이다. `write`는 frontend가 응답 객체에 직접 필드를 붙이는 코드로,
-추적 중인 응답 값(`isBody`)이 receiver인 `x.a.b = v`, `x['a'] = v`, 복합 대입(`+=` 등), `x.a++`, `delete x.a`와, 추적 중인 배열에 object literal을
-넣는 `arr.push({k: v})`·`unshift`·`splice(i, n, {k: v})`(literal key마다 `[...arr, "[]", k]`), 추적 중인 응답 객체를 spread한 `{ ...item, k: v }`(literal key마다 `[...item, k]`; 다른 호출의 인자인 요청 body 리터럴은 제외)가 해당한다. `this.rows = res.items`처럼 응답을
+추적 중인 응답 값(`isBody`)이 receiver인 `x.a.b = v`, `x['a'] = v`와, 추적 중인 배열에 object literal을
+넣는 `arr.push({k: v})`·`unshift`·`splice(i, n, {k: v})`(literal key마다 `[...arr, "[]", k]`), 응답 객체를 spread한 복사본을 그 자리에 다시
+저장하는 `x = { ...x, k: v }`·`xs = xs.map((x) => ({ ...x, k: v }))`(literal key마다 `[...x, k]`)가 해당한다. 새 객체로 끝나는 spread
+(`const next = { ...x, k: v }`, 요청 body)는 응답을 바꾸지 않으므로 write가 아니다. 복합 대입(`+=` 등), `x.a++`, `delete x.a`와 우변이 같은
+필드를 읽는 `x.a = f(x.a)`는 그 필드를 읽는 것이므로 read로 기록한다. `this.rows = res.items`처럼 응답을
 저장하는 대입은 receiver가 응답이 아니므로 write가 아니다. write는 `ProjectModel.writes`에만 모이고 `accessesOf`·`reads`(사용처, impact, ontology,
 변경 영향 분석)에는 들어가지 않으므로 백엔드 필드를 읽는 것으로 세지 않는다.
 

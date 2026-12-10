@@ -37,7 +37,7 @@ import {
 import type { GraphqlTarget } from "./apollo.js";
 import { extractRoutes } from "./routes.js";
 import { isStaticAssetPattern } from "./endpoint.js";
-import { arrayInsertions, isWriteTarget, spreadWrites, writeThrough } from "./writes.js";
+import { arrayInsertions, assignmentTo, spreadWrites } from "./writes.js";
 import {
   VUE_RENDER,
   vueComponentFunctionId,
@@ -341,13 +341,13 @@ function extractFrom(root: string, files: SourceFile[], config: TacetConfig): Fr
         }
       }
 
-      const write =
-        isOutermostMemberAccess(node) && isWriteTarget(node)
-          ? writeThrough(node as PropertyAccessExpression | ElementAccessExpression, (e) => analyzer.evaluate(e))
-          : null;
-      if (write) {
+      const assigned = isOutermostMemberAccess(node) && isAssignedTo(node);
+      const write = assigned
+        ? assignmentTo(node as PropertyAccessExpression | ElementAccessExpression, (e) => analyzer.evaluate(e))
+        : null;
+      if (write && write !== "read") {
         recordAccess(write.node, write.value, write.object, write.code, "write");
-      } else if (isOutermostMemberAccess(node) && !isAssignedTo(node)) {
+      } else if (isOutermostMemberAccess(node) && (!assigned || write === "read")) {
         // For `user.name.toUpperCase()` the accessed field is `user.name`, not `toUpperCase`.
         const parent = node.getParent();
         const target =

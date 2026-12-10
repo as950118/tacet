@@ -53,7 +53,7 @@ export class JobList {
     expect(summarize(m, "read")).toEqual(["[].isChecked@14"]);
   });
 
-  it("records nested paths, element access, compound assignments, ++ and delete as writes", () => {
+  it("records nested paths and element access as writes; compound assignments, ++ and delete read the field", () => {
     const m = extract({
       "a.ts": `import axios from 'axios';
 export async function f() {
@@ -66,8 +66,8 @@ export async function f() {
   return data.name;
 }`,
     });
-    expect(summarize(m, "write")).toEqual(["count@6", "extra.flag@4", "picked@5", "tmp@8", "visits@7"]);
-    expect(summarize(m, "read")).toEqual(["name@9"]);
+    expect(summarize(m, "write")).toEqual(["extra.flag@4", "picked@5"]);
+    expect(summarize(m, "read")).toEqual(["count@6", "name@9", "tmp@8", "visits@7"]);
   });
 
   it("records object literals pushed, unshifted or spliced into a response array", () => {
@@ -111,7 +111,7 @@ export async function f() {
     });
     expect(summarize(m, "write")).toEqual([]);
   });
-  it("records the keys a spread copy adds to a tracked response element, wherever the copy is stored", () => {
+  it("records the keys a spread copy adds when the copy is stored back over the response, not into a new object", () => {
     const m = extract({
       "a.ts": `import { HttpClient } from '@angular/common/http';
 import { Component } from '@angular/core';
@@ -136,7 +136,7 @@ export class ItemList {
 }
 declare function computed(): string;`,
     });
-    expect(summarize(m, "write")).toEqual(["[].isDisplay@12", "[].row-no@14", "[].selected@15"]);
+    expect(summarize(m, "write")).toEqual(["[].isDisplay@12"]);
     expect(summarize(m, "read")).toContain("[].isDisplay@19");
   });
 
