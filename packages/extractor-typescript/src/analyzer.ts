@@ -140,15 +140,18 @@ export function isFunctionLike(node: Node): node is FunctionLike {
   );
 }
 
-/** A number, a number literal or an enum member; a union only when every member is. `any` is not: it may be a key. */
-function isNumberLike(type: import("ts-morph").Type): boolean {
-  const members = type.isUnion() ? type.getUnionTypes() : [type];
-  return members.every((t) => (t.getFlags() & ts.TypeFlags.NumberLike) !== 0);
-}
-
-/** An index naming a field Tacet cannot know: neither a string literal nor a number (`row[key]`, a map lookup). */
+/**
+ * An index naming a field Tacet cannot know: a key typed as a string or a union of string literals (`row[key]`, a map
+ * lookup). A number, or an index whose type says nothing (`any`, `unknown`, untyped JavaScript: `rows[index]`), is an
+ * array element.
+ */
 function isDynamicKey(arg: Node): boolean {
-  return !Node.isStringLiteral(arg) && !Node.isNoSubstitutionTemplateLiteral(arg) && !isNumberLike(arg.getType());
+  if (Node.isStringLiteral(arg) || Node.isNoSubstitutionTemplateLiteral(arg)) return false;
+  const type = arg.getType();
+  const members = (type.isUnion() ? type.getUnionTypes() : [type]).filter(
+    (t) => (t.getFlags() & (ts.TypeFlags.Undefined | ts.TypeFlags.Null)) === 0,
+  );
+  return members.length > 0 && members.every((t) => (t.getFlags() & ts.TypeFlags.StringLike) !== 0);
 }
 
 /** The receiver of the innermost dynamic-key access in a member chain (`data.lookup` for `data.lookup[key].x`). */

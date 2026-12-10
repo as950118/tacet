@@ -31,7 +31,7 @@ describe("extractor precision", () => {
       .sort();
 
   describe("element access", () => {
-    it("keeps `[]` for a numeric index, and for a string key reads up to the key and no further", () => {
+    it("keeps `[]` for a numeric or `any` index, and for a string key reads up to the key and no further", () => {
       const m = extract({
         "a.ts": `import axios from 'axios';
 export async function f(key: string, i: number, any: any) {
@@ -50,9 +50,8 @@ export async function f(key: string, i: number, any: any) {
       expect(reads).toContain("items.[].name@4");
       expect(reads).toContain("items.[].price@5");
       expect(reads).toContain("rows.[].label@10");
-      expect(reads.filter((r) => /lookup\.\[\]/.test(r))).toEqual([]);
       expect(reads.filter((r) => /^rows\.\[\]\.\[\]/.test(r))).toEqual([]);
-      expect(reads.filter((r) => /@(6|7|8)$/.test(r))).toEqual(["lookup@6", "lookup@7", "lookup@8"]);
+      expect(reads.filter((r) => /@(6|7|8)$/.test(r))).toEqual(["lookup.[]@7", "lookup@6", "lookup@8"]);
       expect(reads).toContain("rows.[]@9");
     });
 

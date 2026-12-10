@@ -168,4 +168,25 @@ export async function counter() {
       expect(issues).toEqual(["error FIELD_NOT_FOUND src/a.ts:9"]);
     });
   });
+  describe("an index Tacet cannot type", () => {
+    it("reads an element through an untyped JavaScript index or an `any` index", () => {
+      const issues = check({
+        "src/b.js": `export async function pick(index) {
+  const res = await fetch("/api/lists/2");
+  const data = await res.json();
+  return data.items[index].nmae;
+}`,
+        "src/a.ts": `export async function pick(index: any, at: unknown) {
+  const res = await fetch("/api/lists/2");
+  const data = await res.json();
+  return [data.items[index].nmae, data.items[at as any].nmae];
+}`,
+      });
+      expect(issues).toEqual([
+        "error FIELD_NOT_FOUND src/a.ts:4",
+        "error FIELD_NOT_FOUND src/a.ts:4",
+        "error FIELD_NOT_FOUND src/b.js:4",
+      ]);
+    });
+  });
 });
