@@ -26,6 +26,10 @@ export class ProjectModel {
   /** Backend service-to-service requests (Feign / @HttpExchange) linked to the endpoints they call. */
   readonly serviceLinks = new Map<string, ApiLink>();
   private readonly accessesByCall = new Map<string, PropertyAccessInfo[]>();
+  /** Every read of a response field. Writes (`mode: "write"`) are client-side state and live in `writes`. */
+  readonly reads: PropertyAccessInfo[] = [];
+  /** Fields the frontend itself adds to response objects; they never count as using a backend field. */
+  readonly writes: PropertyAccessInfo[] = [];
 
   constructor(
     readonly frontend: FrontendManifest,
@@ -35,6 +39,11 @@ export class ProjectModel {
     for (const call of frontend.apiCalls) this.apiCalls.set(call.id, call);
     for (const fn of frontend.functions) this.functions.set(fn.id, fn);
     for (const access of frontend.propertyAccesses) {
+      if (access.mode === "write") {
+        this.writes.push(access);
+        continue;
+      }
+      this.reads.push(access);
       const list = this.accessesByCall.get(access.apiCallId) ?? [];
       list.push(access);
       this.accessesByCall.set(access.apiCallId, list);
@@ -57,6 +66,7 @@ export class ProjectModel {
     return this.backend !== null;
   }
 
+  /** Reads of the response of a call (writes excluded). */
   accessesOf(apiCallId: string): PropertyAccessInfo[] {
     return this.accessesByCall.get(apiCallId) ?? [];
   }

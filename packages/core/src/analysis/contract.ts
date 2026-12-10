@@ -1,5 +1,5 @@
 import type { ApiCallInfo, EndpointInfo, PropertyAccessInfo } from "../ir/types.js";
-import { formatAccessPath } from "../path.js";
+import { formatAccessPath, pathFor } from "../path.js";
 import type { LinkStatus } from "./link.js";
 import type { ProjectModel } from "./model.js";
 import { checkPath, describeType } from "./type-path.js";
@@ -16,6 +16,7 @@ export type IssueCode =
   | "NOT_AN_OBJECT"
   | "UNVERIFIABLE_FIELD"
   | "FALLBACK_FIELD_NOT_FOUND"
+  | "CLIENT_FIELD"
   | "UNKNOWN_BODY_FIELD"
   | "MISSING_BODY_FIELD"
   | "UNKNOWN_QUERY_PARAM"
@@ -76,6 +77,7 @@ export function checkContract(model: ProjectModel, options: ContractCheckOptions
   const { calls, accesses } = selectScope(model, scope);
   const issues: ContractIssue[] = [];
   const matchedFallbacks = matchedFallbackGroups(calls, accesses, model);
+  const clientWrites = clientWritesByEndpoint(model);
   const apis = new Map<string, CheckedApi>();
 
   for (const call of calls) {
@@ -116,7 +118,7 @@ export function checkContract(model: ProjectModel, options: ContractCheckOptions
 
     for (const access of accesses.get(call.id) ?? []) {
       api.fieldReads++;
-      if (endpoint) checkAccess(access, call, endpoint, apiKey, model, issues, matchedFallbacks);
+      if (endpoint) checkAccess(access, call, endpoint, apiKey, model, issues, matchedFallbacks, clientWrites);
     }
   }
 
@@ -152,7 +154,7 @@ function selectScope(model: ProjectModel, scope: Set<string> | null) {
     if (!scope || scope.has(call.file)) calls.set(call.id, call);
   }
   if (scope) {
-    for (const access of model.frontend.propertyAccesses) {
+    for (const access of model.reads) {
       const call = model.apiCalls.get(access.apiCallId);
       if (call && scope.has(access.file)) calls.set(call.id, call);
     }
@@ -230,6 +232,34 @@ function matchedFallbackGroups(
   return matched;
 }
 
+/** Fields the frontend adds to response objects (`job.isChecked = true`), per backend endpoint, wherever they are written. */
+function clientWritesByEndpoint(model: ProjectModel): Map<string, PropertyAccessInfo[]> {
+  const byEndpoint = new Map<string, PropertyAccessInfo[]>();
+  for (const write of model.writes) {
+    const endpointId = model.link(write.apiCallId)?.endpointId;
+    if (!endpointId) continue;
+    (byEndpoint.get(endpointId) ?? byEndpoint.set(endpointId, []).get(endpointId)!).push(write);
+  }
+  return byEndpoint;
+}
+
+/**
+ * A write that accounts for a read of a field the response lacks: it is on the same path, or on a prefix of it that
+ * reaches the missing segment (`row.meta = {}` explains `row.meta.size`; `row.meta = x` over an existing `meta` does not
+ * explain a missing `meta.size`). Writes are compared as a read of this access would see them, so a GraphQL selection
+ * path (which has no "[]") still matches `rows.push({ ... })`.
+ */
+function explainingWrite(
+  access: PropertyAccessInfo,
+  missingAt: number,
+  writes: PropertyAccessInfo[] | undefined,
+): PropertyAccessInfo | undefined {
+  return writes?.find((write) => {
+    const written = pathFor(access, write.path);
+    return written.length > missingAt && written.every((segment, i) => segment === access.path[i]);
+  });
+}
+
 function checkAccess(
   access: PropertyAccessInfo,
   call: ApiCallInfo,
@@ -238,6 +268,7 @@ function checkAccess(
   model: ProjectModel,
   issues: ContractIssue[],
   matchedFallbacks: Set<string>,
+  clientWrites: Map<string, PropertyAccessInfo[]>,
 ): void {
   const push = (severity: Severity, code: IssueCode, message: string, suggestion: string | null = null) =>
     issues.push({
@@ -263,6 +294,13 @@ function checkAccess(
   if (access.fallbackGroup && matchedFallbacks.has(access.fallbackGroup)) {
     push("info", "FALLBACK_FIELD_NOT_FOUND",
       `\`${shown}\` does not exist in ${endpoint.id}, but another alternative of this fallback chain does`);
+    return;
+  }
+  const written =
+    result.reason === "no-such-field" ? explainingWrite(access, result.at, clientWrites.get(endpoint.id)) : undefined;
+  if (written) {
+    push("info", "CLIENT_FIELD",
+      `\`${shown}\` is written by the frontend at ${written.file}:${written.location.line}, not part of the response of ${endpoint.id}`);
     return;
   }
   const severity = derived ? "warning" : "error";

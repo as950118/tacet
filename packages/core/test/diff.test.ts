@@ -181,6 +181,22 @@ describe("analyzeChangeImpact", () => {
     expect(md).toContain("| DEFINITE | `src/User.tsx:20` UserPage | `x.name` |");
   });
 
+  it("does not count a client-side write as a use of the backend field", () => {
+    const written = {
+      ...fe,
+      propertyAccesses: [
+        ...fe.propertyAccesses,
+        access("a:written", "c:get", ["name"], { file: "src/Written.tsx", mode: "write" }),
+      ],
+    };
+    const withWrite = analyzeChangeImpact(written, v1(), v2());
+    expect(withWrite.endpoints.find((e) => e.endpointId === "GET /users/{id}")!.sites.map((s) => s.accessId)).not.toContain(
+      "a:written",
+    );
+    expect(withWrite.counts).toEqual(report.counts);
+    expect(withWrite.endpoints.flatMap((e) => e.relatedFiles)).not.toContain("src/Written.tsx");
+  });
+
   it("passes when the frontend does not use what changed", () => {
     const unrelated = frontend([call("c", "GET", "/health", { file: "src/a.ts" })]);
     expect(analyzeChangeImpact(unrelated, v1(), v2()).result).toBe("PASS");

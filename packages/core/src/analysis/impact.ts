@@ -109,7 +109,7 @@ export class ImpactAnalyzer {
   impactOfFile(file: string): FileImpact {
     const model = this.model;
     const callsHere = [...model.apiCalls.values()].filter((c) => c.file === file);
-    const readsHere = model.frontend.propertyAccesses.filter((a) => a.file === file);
+    const readsHere = model.reads.filter((a) => a.file === file);
     const functionsHere = new Set(model.frontend.functions.filter((f) => f.file === file).map((f) => f.id));
     const throughClients = [...model.apiCalls.values()].filter(
       (c) => c.wrapperFunctionId !== null && functionsHere.has(c.wrapperFunctionId) && c.file !== file,
@@ -251,7 +251,7 @@ export class ImpactAnalyzer {
       const calls = [...model.apiCalls.values()].filter(
         (c) => c.callerFunctionId === fn.id || c.wrapperFunctionId === fn.id,
       );
-      const reads = model.frontend.propertyAccesses.filter((a) => a.containingFunctionId === fn.id);
+      const reads = model.reads.filter((a) => a.containingFunctionId === fn.id);
       const apiKeys = unique([...calls, ...reads.map((r) => model.apiCalls.get(r.apiCallId)!)].map((c) => model.apiKeyOf(c)));
       hits.push({
         kind: fn.containingComponent === fn.name ? "component" : "function",
@@ -315,7 +315,7 @@ export class ImpactAnalyzer {
     const model = this.model;
     return buildGraph(model, {
       calls: model.apiCalls.values(),
-      accesses: model.frontend.propertyAccesses,
+      accesses: model.reads,
       unusedEndpoints: [...model.endpoints.values()].filter((e) => !this.callsByKey.has(e.id)),
     });
   }
