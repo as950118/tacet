@@ -137,6 +137,15 @@ GraphQL 호출이 되고, `gql` 문서(인라인, const, 다른 파일에서 imp
 ```ts
 this.apollo.query({ query: gql`query($ids: [Long]) { searchAoiJobByIds(jobId: $ids) { id name } }` })   // POST /graphql/query/searchAoiJobByIds
   .subscribe((res) => res.data.searchAoiJobByIds.forEach((j) => j.name));                               // → [].name
+
+Angular 컴포넌트의 template도 분석한다. `@Component`의 `templateUrl` 파일(또는 inline `template`)을 `@angular/compiler`로 파싱해
+`*ngFor`·`*ngIf`·`{{ }}`·`[prop]`·`(event)`·`| async`가 읽는 컴포넌트 멤버를 같은 줄의 TypeScript로 바꿔 분석하고, 리포트에는 `.html` 파일과
+줄이 나온다. `<app-job-card [job]="row">`는 자식의 `@Input() job`(`@Input('alias')`, `inputs: [...]` 포함)에 연결되어 자식의
+`this.job.code`와 template의 `{{ job.code }}`까지 부모가 받은 API의 필드 읽기가 된다.
+
+```html
+<li *ngFor="let row of rows">{{ row.name | date }}</li>   <!-- rows가 구독으로 받은 응답이면 → data.items[].name (job-list.component.html) -->
+<app-job-card [job]="row"></app-job-card>                  <!-- JobCardComponent의 job.code까지 -->
 ```
 
 큰 프로젝트에서는 TypeScript type checker가 Node 기본 heap(약 4GB)을 넘을 수 있어서, CLI와 MCP 서버는 heap 크기를 직접
@@ -226,7 +235,8 @@ Pages → APIs (3):
 컴포넌트는 그래프에서 노드 하나로 합쳐진다. 페이지가 실제로 요청하는 API만 연결하며, 공용 helper(`formatDate(row.createdAt)`)가 다른 API 데이터를 읽었다는 이유만으로는 연결하지 않는다.
 읽는 응답 필드는 실제 DTO 필드(`Profile.email`)에 연결된다.
 
-페이지는 React Router(`<Route>` JSX, route 객체, `lazy`), vue-router(`{ path, component: () => import("./X.vue") }`,
+페이지는 React Router(`<Route>` JSX, route 객체, `lazy`), Angular Router(`RouterModule.forRoot/forChild(routes)`의 `{ path, component, children }`과
+`loadChildren`(문자열 `'./a.module#AModule'`, `import()`)로 불러오는 lazy 모듈의 경로 포함), vue-router(`{ path, component: () => import("./X.vue") }`,
 다른 파일의 route 배열을 `children: [...routes]`로 합친 경우 포함), Next.js(`pages/`, `app/**/page.tsx`), Remix/React Router
 `app/routes/`에서 찾는다. 인식하지 못하는 router는 `tacet.config.json`의 `routes`로 지정하고, router가 하나도 없으면
 `pages/`·`views/`·`screens/` 디렉터리의 export된 컴포넌트를 (경로 없는) 페이지로 본다.
