@@ -20,6 +20,7 @@ public final class BackendExtractor {
         SourceIndex index = SourceIndex.load(root, warnings);
         TypeModel types = new TypeModel(index, warnings);
         List<EndpointInfo> endpoints = new ArrayList<>(new SpringEndpointExtractor(index, types, warnings).extract());
+        endpoints.addAll(new StrutsActionExtractor(index, types, warnings).extract());
         GraphqlSchemaExtractor graphql = new GraphqlSchemaExtractor(index, warnings);
         endpoints.addAll(graphql.extract());
         List<DtoInfo> dtos = new ArrayList<>(types.dtos());

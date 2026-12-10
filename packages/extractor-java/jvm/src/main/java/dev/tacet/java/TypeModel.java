@@ -85,6 +85,11 @@ final class TypeModel {
         return List.copyOf(enums.values());
     }
 
+    /** Registers a DTO built outside the Jackson walk, e.g. a Struts action serialized as its getter properties. */
+    void addDto(DtoInfo info) {
+        dtos.putIfAbsent(info.id(), info);
+    }
+
     Optional<DtoInfo> dto(String id) {
         return Optional.ofNullable(dtos.get(id));
     }
@@ -305,7 +310,7 @@ final class TypeModel {
         return sb.toString();
     }
 
-    private static List<String> typeParameterNames(TypeDeclaration<?> type) {
+    static List<String> typeParameterNames(TypeDeclaration<?> type) {
         NodeList<TypeParameter> params = type instanceof ClassOrInterfaceDeclaration c
                 ? c.getTypeParameters()
                 : type instanceof RecordDeclaration r ? r.getTypeParameters() : new NodeList<>();

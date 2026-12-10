@@ -127,6 +127,17 @@ final class SourceIndex {
     // Type resolution
     // ---------------------------------------------------------------------
 
+    /** Project type by fully qualified name (`$` accepted for nested types), if it is in the sources. */
+    Optional<TypeDeclaration<?>> typeByFqn(String fqn) {
+        return Optional.ofNullable(typesByFqn.get(fqn.replace('$', '.')));
+    }
+
+    /** The class `type` extends, when that class is in the sources. */
+    Optional<TypeDeclaration<?>> superclass(TypeDeclaration<?> type) {
+        if (!(type instanceof ClassOrInterfaceDeclaration c) || c.getExtendedTypes().isEmpty()) return Optional.empty();
+        return resolveType(c.getExtendedTypes().get(0).getNameWithScope(), type);
+    }
+
     /** Resolves a (possibly qualified) type name as seen from `context` to a project type, if any. */
     Optional<TypeDeclaration<?>> resolveType(String name, Node context) {
         int dot = name.indexOf('.');
