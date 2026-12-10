@@ -1,4 +1,4 @@
-import { Node, SyntaxKind } from "ts-morph";
+import { Node, SyntaxKind, type PropertyAccessExpression } from "ts-morph";
 import { normalizePath, PARAM_PLACEHOLDER } from "@tacet-api/core";
 
 /**
@@ -48,7 +48,7 @@ export function resolveStaticString(expr: Node, env: Record<string, string>, dep
   if (Node.isPropertyAccessExpression(expr)) {
     const object = expr.getExpression().getText().replace(/\s+/g, "");
     if (object === "import.meta.env" || object === "process.env") return env[expr.getName()] ?? null;
-    return null;
+    return resolveMemberInitializer(expr, next);
   }
   if (Node.isIdentifier(expr) || Node.isShorthandPropertyAssignment(expr)) {
     let symbol = Node.isShorthandPropertyAssignment(expr) ? expr.getValueSymbol() : expr.getSymbol();
@@ -59,6 +59,36 @@ export function resolveStaticString(expr: Node, env: Record<string, string>, dep
     return init ? next(init) : null;
   }
   return null;
+}
+
+/**
+ * `SystemConfig.API_ROOT` / `environment.apiUrl` / `Api.Jobs`: the initializer of the class property, object
+ * literal property or enum member the access names. The type checker resolves the object through imports and
+ * tsconfig path aliases. A static property declared without initializer takes the one value assigned to it.
+ */
+function resolveMemberInitializer(
+  access: PropertyAccessExpression,
+  resolve: (expr: Node) => string | null,
+): string | null {
+  const decl = access.getNameNode().getSymbol()?.getDeclarations()[0];
+  if (Node.isShorthandPropertyAssignment(decl)) return resolve(decl);
+  if (!Node.isPropertyDeclaration(decl) && !Node.isPropertyAssignment(decl) && !Node.isEnumMember(decl)) return null;
+  const init = decl.getInitializer();
+  if (init) return resolve(init);
+  if (!Node.isPropertyDeclaration(decl) || !decl.isStatic()) return null;
+  const assigned: Node[] = [];
+  for (const ref of decl.findReferencesAsNodes()) {
+    const member = ref.getParent();
+    const assignment = Node.isPropertyAccessExpression(member) ? member.getParent() : undefined;
+    if (
+      Node.isBinaryExpression(assignment) &&
+      assignment.getLeft() === member &&
+      assignment.getOperatorToken().getKind() === SyntaxKind.EqualsToken
+    ) {
+      assigned.push(assignment.getRight());
+    }
+  }
+  return assigned.length === 1 ? resolve(assigned[0]) : null;
 }
 
 /** Query parameter names written into the URL itself, e.g. `/users?page=1&size=${n}` -> ["page", "size"]. */
