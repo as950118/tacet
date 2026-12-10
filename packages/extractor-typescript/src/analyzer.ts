@@ -181,6 +181,17 @@ export class DataFlowAnalyzer {
   private readonly evaluatingFunctions = new Set<Node>();
   private readonly destructuredAccesses = new Map<Node, RecordedAccess>();
   private readonly candidates = new CandidateLog();
+  /**
+   * Parameters of the user functions whose result is being evaluated for one call site. Inside that evaluation a
+   * parameter holds what this call passed, not every value its other call sites bind.
+   */
+  private readonly pinned = new Set<SymbolKey>();
+  /**
+   * Per call site being evaluated, the other symbols its body bound, with the value each held before. They are put
+   * back afterwards and never logged as sources: a local of the helper is bound by the helper's own code, with the
+   * value every caller may pass.
+   */
+  private readonly frames: Map<SymbolKey, TrackedValue | undefined>[] = [];
 
   constructor(
     private readonly config: TacetConfig,
@@ -271,6 +282,7 @@ export class DataFlowAnalyzer {
     const e = unwrap(expr);
     if (Node.isIdentifier(e)) {
       const sym = symbolOf(e);
+      if (sym && this.pinned.has(sym)) return this.env.get(sym) ?? null;
       return sym ? this.candidates.symbolValue(sym, this.env.get(sym)) : null;
     }
     if (Node.isPropertyAccessExpression(e)) {
@@ -389,6 +401,12 @@ export class DataFlowAnalyzer {
 
   /** Binds `symbol` to `value` and logs it as one of the symbol's sources, bound at `site` (null: not a new source). */
   private bind(symbol: SymbolKey, value: TrackedValue, site: Node | null): void {
+    const frame = this.frames.at(-1);
+    if (frame && !this.pinned.has(symbol)) {
+      if (!frame.has(symbol)) frame.set(symbol, this.env.get(symbol));
+      this.env.set(symbol, value);
+      return;
+    }
     this.env.set(symbol, value);
     if (site) this.candidates.bind(symbol, site, value);
   }
@@ -436,7 +454,7 @@ export class DataFlowAnalyzer {
         const key = element.getPropertyNameNode()?.getText() ?? element.getName();
         const child = step(value, key);
         if (!child) continue;
-        if (isBody(child) && child.path.length > 0) {
+        if (isBody(child) && child.path.length > 0 && !this.inHelperLocal(element.getNameNode())) {
           this.destructuredAccesses.set(element, {
             node: element,
             object: objectText,
@@ -457,6 +475,14 @@ export class DataFlowAnalyzer {
         }
       }
     }
+  }
+
+  /** A name a helper's body binds while one call site is evaluated: its reads are recorded from the helper's own pass. */
+  private inHelperLocal(nameNode: Node): boolean {
+    return this.frames.length > 0 && !boundIdentifiers(nameNode).some((id) => {
+      const sym = symbolOf(id);
+      return sym && this.pinned.has(sym);
+    });
   }
 
   private bindParam(fn: FunctionLike, index: number, value: TrackedValue, objectText: string, origin: Node | null): void {
@@ -706,15 +732,31 @@ export class DataFlowAnalyzer {
       // Evaluate the result for this call's arguments, then restore earlier bindings: a helper called with
       // many values (`toRecord(a)`, `toRecord(b)`) or recursively (`walk(node.children[i])`) keeps the
       // binding its body reads are recorded with, instead of the last (or an ever longer) one.
-      const previous = fn.getParameters().map((p) => {
-        const sym = Node.isIdentifier(p.getNameNode()) ? symbolOf(p.getNameNode()) : undefined;
-        return { sym, value: sym ? this.env.get(sym) : undefined };
+      // While doing so the parameters are pinned to this call's arguments: a parameter no argument of this call fills
+      // holds nothing, rather than another call site's value.
+      const previous = fn.getParameters().flatMap((p) => boundIdentifiers(p.getNameNode())).flatMap((id) => {
+        const sym = symbolOf(id);
+        return sym ? [{ sym, value: this.env.get(sym), wasPinned: this.pinned.has(sym) }] : [];
       });
+      for (const { sym } of previous) {
+        this.env.delete(sym);
+        this.pinned.add(sym);
+      }
       trackedArgs.forEach((value, i) => {
         if (value) this.bindParam(fn, i, value, args[i].getText(), site);
       });
+      const locals = new Map<SymbolKey, TrackedValue | undefined>();
+      this.frames.push(locals);
       const result = this.evaluateFunctionResult(fn);
-      for (const { sym, value } of previous) if (sym && value) this.env.set(sym, value);
+      this.frames.pop();
+      for (const [sym, value] of locals) {
+        if (value) this.env.set(sym, value);
+        else this.env.delete(sym);
+      }
+      for (const { sym, value, wasPinned } of previous) {
+        if (!wasPinned) this.pinned.delete(sym);
+        if (value) this.env.set(sym, value);
+      }
       if (result) return result;
     }
     // Unknown transformation: assume it keeps the shape of its argument.
