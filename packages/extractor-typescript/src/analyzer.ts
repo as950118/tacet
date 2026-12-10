@@ -9,22 +9,26 @@ import {
   type RequestShape,
 } from "@tacet-api/core";
 import { objectLiteralKeys, resolveEndpointExpression, resolveStaticString, resolveUrlQueryKeys } from "./endpoint.js";
+import { angularHttpCall, RX_OPERATORS, RX_TO_PROMISE, rxjsImportName } from "./angular.js";
 import { VUE_DEFINE_PROPS, VUE_RENDER, VUE_UNREF } from "./vue.js";
 
 /**
  * - body:      (a sub-part of) the response body, located at `path`
  * - envelope:  an object whose `.data` is the body at `path` (axios response, useQuery/useSWR result)
- * - fetchResponse: a fetch() Response; `.json()` yields the body
+ * - fetchResponse: a fetch() Response; `.json()` yields the body. Also the kind of an Angular call whose
+ *                  result has no body shape to follow (`responseType: 'blob'`, `observe: 'events'`)
+ * - httpResponse: an Angular `HttpResponse` (`observe: 'response'`); `.body` is the body
  */
-export type ValueKind = "body" | "envelope" | "fetchResponse";
+export type ValueKind = "body" | "envelope" | "fetchResponse" | "httpResponse";
 
 /**
  * Containers around a value, outermost first:
  * - query:    a React Query / SWR result; `.data` is the value
  * - vueQuery: a Vue Query result; `.data` is a ref to the value
  * - ref:      a Vue ref / computed; `.value` is the value
+ * - observable: an RxJS stream; its emitted value is reached through subscribe / pipe / toPromise
  */
-export type ValueWrapper = "query" | "vueQuery" | "ref";
+export type ValueWrapper = "query" | "vueQuery" | "ref" | "observable";
 
 export interface TrackedValue {
   apiCallId: string;
@@ -56,6 +60,8 @@ export interface ApiCallTarget {
   resultPath: string[];
   resultWrappers?: ValueWrapper[];
   flow: DataFlowKind;
+  /** Index of the URL among the call's arguments; 0 when absent. */
+  urlArgIndex?: number;
 }
 
 export interface RecordedAccess {
@@ -161,7 +167,10 @@ export class DataFlowAnalyzer {
       const base = e.getExpression();
       const props = this.propsBagOf(unwrap(base));
       if (props) return props.get(e.getName()) ?? null;
-      return step(this.evaluate(base), e.getName());
+      const baseValue = this.evaluate(base);
+      if (baseValue) return step(baseValue, e.getName());
+      const property = classPropertySymbol(e);
+      return property ? this.env.get(property) ?? null : null;
     }
     if (Node.isElementAccessExpression(e)) {
       const arg = e.getArgumentExpression();
@@ -208,12 +217,25 @@ export class DataFlowAnalyzer {
       node.getOperatorToken().getKind() === SyntaxKind.EqualsToken &&
       Node.isPropertyAccessExpression(node.getLeft())
     ) {
-      // Vue: `items.value = res.data` makes `items` a ref to the response.
       const left = node.getLeft() as import("ts-morph").PropertyAccessExpression;
+      const property = classPropertySymbol(left);
+      if (property) {
+        // Angular: `this.rows = res.items` carries the value to every read of the class property.
+        const value = this.evaluate(node.getRight());
+        if (value) this.env.set(property, value);
+        return;
+      }
+      // Vue: `items.value = res.data` makes `items` a ref to the response.
       const target = unwrap(left.getExpression());
       const value = left.getName() === "value" && Node.isIdentifier(target) ? this.evaluate(node.getRight()) : null;
       const sym = value ? symbolOf(target) : undefined;
       if (value && sym) this.env.set(sym, wrap(value, "ref"));
+    } else if (Node.isPropertyDeclaration(node)) {
+      // `jobs$ = this.service.getJobs();`
+      const init = node.getInitializer();
+      const value = init ? this.evaluate(init) : null;
+      const sym = value ? symbolOf(node) : undefined;
+      if (value && sym) this.env.set(sym, value);
     } else if (Node.isCallExpression(node)) {
       this.evaluate(node);
     } else if (Node.isJsxAttribute(node)) {
@@ -383,6 +405,10 @@ export class DataFlowAnalyzer {
       this.bindVueComponentProps(args);
       return null;
     }
+    if (Node.isIdentifier(callee) && RX_TO_PROMISE.has(rxjsImportName(callee) ?? "")) {
+      const stream = args[0] ? this.evaluate(args[0]) : null;
+      return stream?.wrappers?.[0] === "observable" ? unwrapObservable(stream) : null;
+    }
     if (QUERY_HOOKS.has(calleeText)) {
       return this.evaluateQueryHook(args, /vue-query$/.test(importSource(callee) ?? "") ? "vueQuery" : "query");
     }
@@ -421,6 +447,7 @@ export class DataFlowAnalyzer {
     args: Node[],
     callee: Node,
   ): TrackedValue | null {
+    if (receiver.wrappers?.[0] === "observable") return this.evaluateObservableMethod(receiver, method, args, callee);
     if (receiver.wrappers?.length) return null;
     if (receiver.kind === "fetchResponse" && method === "json") {
       return { ...receiver, kind: "body", path: [] };
@@ -450,6 +477,42 @@ export class DataFlowAnalyzer {
     if (SAME_ARRAY_METHODS.has(method)) return receiver;
     if (ELEMENT_RESULT_METHODS.has(method)) return element;
     return null;
+  }
+
+  private evaluateObservableMethod(stream: TrackedValue, method: string, args: Node[], callee: Node): TrackedValue | null {
+    if (method === "toPromise") return unwrapObservable(stream);
+    if (method === "pipe") {
+      let current: TrackedValue | null = stream;
+      for (const operator of args) {
+        current = current && this.applyOperator(current, operator);
+      }
+      return current;
+    }
+    if (method === "subscribe") {
+      const observer = args[0];
+      const next = observer && Node.isObjectLiteralExpression(observer) ? observer.getProperty("next") : observer;
+      const callback = Node.isPropertyAssignment(next) ? callbackOf(next.getInitializer()) : callbackOf(next);
+      if (callback) this.bindParam(callback, 0, unwrapObservable(stream), callee.getText());
+    }
+    return null;
+  }
+
+  /** One `pipe(...)` argument applied to the stream. Null (tracking ends) for an operator not in `RX_OPERATORS`. */
+  private applyOperator(stream: TrackedValue, operator: Node): TrackedValue | null {
+    const call = unwrap(operator);
+    if (!Node.isCallExpression(call)) return null;
+    const name = rxjsImportName(unwrap(call.getExpression()));
+    const transition = name ? RX_OPERATORS.get(name) : undefined;
+    if (!transition) return null;
+    if (transition === "pass") return stream;
+
+    const callback = callbackOf(call.getArguments()[0]);
+    if (!callback) return transition === "tap" ? stream : null;
+    this.bindParam(callback, 0, unwrapObservable(stream), call.getText());
+    if (transition === "tap") return stream;
+    const result = this.evaluateFunctionResult(callback);
+    if (transition === "map") return result ? wrap(result, "observable") : null;
+    return result?.wrappers?.[0] === "observable" ? result : null;
   }
 
   /** Follows a tracked argument into a function defined in the project; falls back to a `derived` value. */
@@ -555,6 +618,25 @@ export class DataFlowAnalyzer {
       }
     }
 
+    const http = angularHttpCall(call, this.envVars);
+    if (http) {
+      return {
+        endpoint: {
+          pattern: http.url ? resolveEndpointExpression(http.url, null, this.envVars) : null,
+          method: http.method,
+        },
+        baseUrl: null,
+        request: http.request,
+        wrapper: null,
+        resolution: "direct",
+        resultKind: http.resultKind,
+        resultPath: [],
+        resultWrappers: ["observable"],
+        flow: "direct",
+        urlArgIndex: http.urlArgIndex,
+      };
+    }
+
     if (key === "fetch" || key === "window.fetch") {
       return {
         endpoint: {
@@ -621,7 +703,7 @@ export class DataFlowAnalyzer {
     const innerTarget = innerCall ? this.classifyCall(innerCall) : null;
     if (!result || !innerCall || !innerTarget) return null;
 
-    const urlParamIndex = paramIndexOfUrlArg(fn, innerCall);
+    const urlParamIndex = paramIndexOfUrlArg(fn, innerCall, innerTarget.urlArgIndex ?? 0);
     const info: WrapperInfo = {
       endpointFor: (call) => {
         if (innerTarget.endpoint.pattern !== null || urlParamIndex === null) {
@@ -666,11 +748,31 @@ function step(value: TrackedValue | null, segment: string): TrackedValue | null 
   }
   if (value.kind === "body") return { ...value, path: [...value.path, segment] };
   if (value.kind === "envelope" && segment === "data") return { ...value, kind: "body" };
+  if (value.kind === "httpResponse" && segment === "body") return { ...value, kind: "body" };
   return null;
 }
 
 function wrap(value: TrackedValue, wrapper: ValueWrapper): TrackedValue {
   return { ...value, wrappers: [wrapper, ...(value.wrappers ?? [])] };
+}
+
+/** The value an Observable emits. */
+function unwrapObservable(value: TrackedValue): TrackedValue {
+  return { ...value, wrappers: (value.wrappers ?? []).slice(1) };
+}
+
+/** A callback argument: an inline function, or a reference to a project function / method. */
+function callbackOf(node: Node | undefined): FunctionLike | null {
+  if (!node) return null;
+  return isFunctionLike(node) ? node : resolveFunctionNode(node);
+}
+
+/** Symbol of the class property (declared field or constructor parameter property) a member access names. */
+function classPropertySymbol(access: import("ts-morph").PropertyAccessExpression): SymbolKey | undefined {
+  const symbol = access.getNameNode().getSymbol();
+  const decl = symbol?.getDeclarations()[0];
+  const isClassProperty = Node.isPropertyDeclaration(decl) || (Node.isParameterDeclaration(decl) && decl.isParameterProperty());
+  return isClassProperty ? symbol?.compilerSymbol : undefined;
 }
 
 function unwrapRef(value: TrackedValue): TrackedValue {
@@ -891,8 +993,8 @@ function returnExpressions(fn: FunctionLike): Node[] {
 }
 
 /** When a wrapper passes one of its own parameters as the URL (e.g. request(url)), returns that parameter index. */
-function paramIndexOfUrlArg(fn: FunctionLike, innerCall: CallExpression): number | null {
-  const urlArg = innerCall.getArguments()[0];
+function paramIndexOfUrlArg(fn: FunctionLike, innerCall: CallExpression, urlArgIndex: number): number | null {
+  const urlArg = innerCall.getArguments()[urlArgIndex];
   if (!urlArg || !Node.isIdentifier(urlArg)) return null;
   const decl = urlArg.getSymbol()?.getDeclarations()[0];
   if (!decl || !Node.isParameterDeclaration(decl)) return null;
