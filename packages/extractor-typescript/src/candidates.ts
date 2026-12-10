@@ -105,9 +105,12 @@ export class CandidateLog {
     (this.bindings.get(symbol) ?? this.bindings.set(symbol, new Map()).get(symbol)!).set(site, candidate);
   }
 
-  /** `site` writes `target` (a path of a tracked response) with a value that is `rhs`, from `rhsExpr`. */
-  write(site: Node, target: TrackedValue, rhs: TrackedValue | null, rhsExpr: Node): void {
-    const foreign = rhs ? rhs.apiCallId !== target.apiCallId : !isPlaceholder(rhsExpr);
+  /**
+   * `site` writes `target` (a path of a tracked response) with a value that is `rhs`, from `rhsExpr`. A value computed
+   * from `target` itself (`fromItself`) or of the same response is not another source.
+   */
+  write(site: Node, target: TrackedValue, rhs: TrackedValue | null, rhsExpr: Node, fromItself: boolean): void {
+    const foreign = rhs ? rhs.apiCallId !== target.apiCallId : !fromItself && !isPlaceholder(rhsExpr);
     this.overwrites.set(site, foreign ? { apiCallId: target.apiCallId, path: target.path, value: rhs } : null);
   }
 

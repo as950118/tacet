@@ -103,10 +103,10 @@ export async function counter() {
         "error FIELD_NOT_FOUND src/a.ts:12",
         "error FIELD_NOT_FOUND src/a.ts:12",
       ]);
-      expect(issues.filter((i) => / src\/a\.ts:[45]$/.test(i)).map((i) => i.replace(/^\w+ /, ""))).toEqual([
-        "FIELD_NOT_FOUND src/a.ts:4",
-        "FIELD_NOT_FOUND src/a.ts:4",
-        "FIELD_NOT_FOUND src/a.ts:5",
+      expect(issues.filter((i) => / src\/a\.ts:[45]$/.test(i))).toEqual([
+        "error FIELD_NOT_FOUND src/a.ts:4",
+        "error FIELD_NOT_FOUND src/a.ts:4",
+        "error FIELD_NOT_FOUND src/a.ts:5",
       ]);
     });
 
@@ -137,6 +137,35 @@ export async function counter() {
       });
       expect(issues.filter((i) => !i.startsWith("info CLIENT_FIELD"))).toEqual([]);
       expect(issues).toHaveLength(3);
+    });
+  });
+  describe("a response property replaced by a value computed from itself", () => {
+    it("keeps one source for `data.items = data.items.map(...)`", () => {
+      const issues = check({
+        "src/a.ts": `export async function f() {
+  const res = await fetch("/api/lists/1");
+  const data = await res.json();
+  data.items = data.items.map((x: any) => ({ ...x }));
+  return data.items[0].nmae;
+}`,
+      });
+      expect(issues).toEqual(["error FIELD_NOT_FOUND src/a.ts:5"]);
+    });
+
+    it("keeps one source for a class property mapped over itself", () => {
+      const issues = check({
+        "src/a.ts": `export class C {
+  items: any = [];
+  async load() {
+    const res = await fetch("/api/lists/1");
+    const list = await res.json();
+    this.items = list.items;
+    this.items = this.items.map((x: any) => ({ ...x }));
+  }
+  first() { return this.items[0].nmae; }
+}`,
+      });
+      expect(issues).toEqual(["error FIELD_NOT_FOUND src/a.ts:9"]);
     });
   });
 });

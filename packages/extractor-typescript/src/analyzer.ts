@@ -21,6 +21,7 @@ import {
 import { apolloCall, type GraphqlTarget } from "./apollo.js";
 import { CandidateLog, eachSource, isPlaceholder, merge, UNTRACKED, type Candidate } from "./candidates.js";
 import { VUE_DEFINE_PROPS, VUE_RENDER, VUE_UNREF } from "./vue.js";
+import { readsValue } from "./writes.js";
 
 /**
  * - body:      (a sub-part of) the response body, located at `path`
@@ -351,7 +352,11 @@ export class DataFlowAnalyzer {
       // `group.padList = other.rows`: reads under `padList` may see the other value.
       const receiver = this.evaluate(left.getExpression());
       const written = isBody(receiver) ? this.evaluate(left) : null;
-      if (written) this.candidates.write(node, written, this.evaluate(node.getRight()), node.getRight());
+      if (written) {
+        // `data.items = data.items.map(...)` keeps the value's source: what it writes is computed from what was there.
+        const fromItself = readsValue(node.getRight(), written, (e) => this.evaluate(e));
+        this.candidates.write(node, written, this.evaluate(node.getRight()), node.getRight(), fromItself);
+      }
       // Vue: `items.value = res.data` makes `items` a ref to the response.
       const target = unwrap(left.getExpression());
       const value = left.getName() === "value" && Node.isIdentifier(target) ? this.evaluate(node.getRight()) : null;
@@ -411,11 +416,14 @@ export class DataFlowAnalyzer {
     if (site) this.candidates.bind(symbol, site, value);
   }
 
-  /** `site` binds `symbol` to `expr`: its value, or an untracked source unless it holds no data (`this.rows = []`). */
+  /**
+   * `site` binds `symbol` to `expr`: its value, or an untracked source unless it holds no data (`this.rows = []`) or is
+   * computed from the property itself (`this.rows = this.rows.map(...)`), which keeps the sources it already has.
+   */
   private bindExpression(symbol: SymbolKey, expr: Node, site: Node): void {
     const value = this.evaluate(expr);
     if (value) this.bind(symbol, value, site);
-    else if (!isPlaceholder(expr)) this.candidates.bind(symbol, site, UNTRACKED);
+    else if (!isPlaceholder(expr) && !readsClassProperty(expr, symbol)) this.candidates.bind(symbol, site, UNTRACKED);
   }
 
   /** `site` binds the names in `nameNode` to `expr`, which Tacet cannot follow. */
@@ -1022,6 +1030,13 @@ function stepSource(value: TrackedValue, segment: string): TrackedValue | null {
 }
 
 /** The names a binding name or pattern declares (`a`, `{ a, b: [c] }`). */
+/** `expr` reads the class property `property` through `this`. */
+function readsClassProperty(expr: Node, property: SymbolKey): boolean {
+  return [expr, ...expr.getDescendants()].some(
+    (n) => Node.isPropertyAccessExpression(n) && Node.isThisExpression(unwrap(n.getExpression())) && classPropertySymbol(n) === property,
+  );
+}
+
 function boundIdentifiers(nameNode: Node): Node[] {
   if (Node.isIdentifier(nameNode)) return [nameNode];
   if (Node.isObjectBindingPattern(nameNode) || Node.isArrayBindingPattern(nameNode)) {
