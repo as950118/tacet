@@ -131,7 +131,10 @@ shadowing이나 다른 파일에서 import한 함수도 정확히 구분된다. 
 |---|---|---|
 | `envelope` | axios response, `useQuery`/`useSWR` 결과 | `.data` → body |
 | `fetchResponse` | `fetch()` Response | `.json()` → body |
+| `httpResponse` | Angular `HttpResponse` (`observe: 'response'`) | `.body` → body |
 | `body` | 응답 body (또는 그 하위) | `.x` → path에 x 추가 |
+
+kind를 감싸는 container(`wrappers`)는 `query`(`.data`), `vueQuery`, `ref`(`.value`), `observable`(RxJS stream, 아래 참조)이다.
 
 지원하는 흐름:
 
@@ -142,6 +145,15 @@ shadowing이나 다른 파일에서 import한 함수도 정확히 구분된다. 
 - React: `useState` setter → state 변수, JSX props → 자식 컴포넌트 파라미터(구조분해/`props.x`), `useQuery({ queryFn })`
 - 배열: `.map/.forEach/.filter/.find/...` 콜백 파라미터, `for...of`
 - 프로젝트 내 함수에 인자로 넘기면 파라미터로 추적, 추적 불가한 함수를 거치면 `derived`
+- Angular: `HttpClient` 결과는 `observable` wrapper. `.subscribe(cb | { next })`는 cb의 첫 파라미터에 값을 묶고,
+  `.pipe(...)`는 연산자를 왼쪽부터 적용하며, `.toPromise()`/`firstValueFrom`/`lastValueFrom`은 값을 꺼낸다.
+  연산자는 표(`RX_OPERATORS`: 이름 → 전이)로 정의한다: `map`(콜백 결과가 새 값), `switchMap/mergeMap/concatMap/exhaustMap`(콜백이 반환한
+  Observable이 새 stream), `tap`(콜백에 값을 묶고 통과), `filter/take/first/takeUntil/catchError/finalize/shareReplay/share/
+  distinctUntilChanged/debounceTime/delay/retry/startWith`(통과). `rxjs`에서 import하지 않았거나 표에 없는 연산자를 만나면
+  추적을 끊는다(추측하지 않음).
+- Class 상태: `this.rows = res.items`는 class property의 symbol에 값을 묶고(`obj.x = v`도 `x`가 class property일 때), 다른 메서드의
+  `this.rows.forEach(r => r.name)`이 그 값을 읽는다. property 초기화(`jobs$ = this.service.getJobs()`)도 같다. 인스턴스를 구분하지
+  않는다. 대입의 왼쪽(`this.rows = ...`)은 읽기로 기록하지 않는다.
 
 **Pass 2 — 기록**
 각 파일에서 File/Function/API Call/Property Access를 수집한다. Property access는 멤버 체인의 가장 바깥
@@ -154,11 +166,21 @@ shadowing이나 다른 파일에서 import한 함수도 정확히 구분된다. 
 - 인스턴스의 `baseURL`을 정적으로 계산해 경로 앞에 붙인다: 리터럴, `const`, 템플릿, `import.meta.env.X`/`process.env.X`
   (`tacet.config.json`의 `envFiles`/`env`). 계산할 수 없으면 붙이지 않는다.
 - `fetch(url, { method })` (기본 GET)
-- Wrapper 함수 (위 참조)
+- Angular `HttpClient` (7+): 수신자의 선언 타입이 `@angular/common/http`에서 import한 `HttpClient`이면 인식한다(생성자 parameter
+  property `constructor(private http: HttpClient)`, class property, `inject(HttpClient)`; node_modules 없이도 동작).
+  `get/delete/head(url, opts)`, `post/put/patch(url, body, opts)`, `request(method, url, opts)`. `opts.observe: 'response'`이면 결과는
+  `httpResponse`, `events`나 JSON이 아닌 `responseType`(blob/text/arraybuffer)이면 API 호출로만 남고 body 읽기는 추적하지 않는다.
+  query key는 URL, `opts.params` object literal, `new HttpParams().set/append(...)` chain(`let`으로 재대입해도 따라감)과
+  `{ fromObject }`에서 얻는다. body가 object literal이면 `bodyKeys`, `HttpParams`/`FormData`(form-urlencoded, Struts setter·`@RequestParam`이
+  query와 똑같이 읽는다)이면 리터럴 key를 `queryKeys`에 합치고 `bodyKeys`는 `[]`이다. 일부라도 모르면 `null`.
+  `HEAD`는 `HttpMethod`에 없어 method `null`로 기록한다.
+- Wrapper 함수 (위 참조). `this.someService.getJobs()`처럼 DI된 service의 메서드가 `this.http.get(...)`을 반환해도 wrapper로 추론한다.
 - `tacet.config.json`의 `apiClientMap` (추론이 불가능한 client용 명시적 매핑, 추론보다 우선)
 
 URL은 정적으로 해석 가능한 경우만 패턴화한다: 문자열, 템플릿 리터럴(`` `/users/${id}` ``), 문자열 연결(`"/users/" + id`)은
 `/users/{param}`이 되고, 완전히 동적인 URL은 `null`로 둔다(추측하지 않음). 문자열 `const`(`` `${BASE}/items` ``)는 값으로 치환한다.
+class property 초기화(static/instance, 선언 후 한 번 대입되는 static 포함), object literal property(`environment.apiUrl`), enum 멤버도
+import와 tsconfig `paths`를 거쳐 따라간다: `SystemConfig.API_SERVER_ROOT_URI + "analysis/x"` → `/api/analysis/x`.
 
 **Vue SFC** (`vue.ts`): 각 `.vue`는 함수 대신 `fn:<file>:component` id의 컴포넌트 하나로 표현되어 script setup·template의 호출과 읽기가 모두 여기에 속하고, template에서 쓰는 컴포넌트는 `renders`로 연결된다.  `.vue` 파일은 메모리 안의 `X.vue.ts`로 분석한다(`import "./X.vue"`가 그대로 해석된다). script 블록은
 원래 줄·열을 유지하고, 나머지 줄은 비운다. template은 `@vue/compiler-dom`으로 파싱해 각 표현식을 원래 줄에 TypeScript로 쓴다:
