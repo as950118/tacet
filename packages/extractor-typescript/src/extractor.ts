@@ -16,6 +16,7 @@ import {
   loadConfig,
   type TacetConfig,
   type FileInfo,
+  type AccessSource,
   type ApiCallInfo,
   type FrontendManifest,
   type LanguageExtractor,
@@ -226,6 +227,7 @@ function extractFrom(root: string, files: SourceFile[], config: TacetConfig): Fr
       containingComponent: componentOf(node),
       code: truncate(code),
       ...fallbackGroupOf(node, idOf),
+      ...(!mode ? alternativesOf(value) : {}),
     });
   };
 
@@ -438,6 +440,8 @@ function extractFrom(root: string, files: SourceFile[], config: TacetConfig): Fr
   });
 
   const apiCallIds = new Set(manifest.apiCalls.map((c) => c.id));
+  // A source that is no reported api call (a static file) cannot be checked, so the value's sources are unknown.
+  for (const a of accesses.values()) if (a.alternatives?.some((s) => !apiCallIds.has(s.apiCallId))) delete a.alternatives;
   manifest.propertyAccesses = [...accesses.values()]
     .filter((a) => apiCallIds.has(a.apiCallId))
     .sort((a, b) =>
@@ -669,6 +673,12 @@ function fallbackGroupOf(
   if (chain) return { fallbackGroup: idOf("fallback", chain) };
   if (!conditional || !(Node.isPropertyAccessExpression(node) || Node.isElementAccessExpression(node))) return {};
   return { fallbackGroup: `${idOf("fallback", conditional)}@${node.getExpression().getText()}` };
+}
+
+/** The other sources of an ambiguous read, when each is a response body Tacet can check. */
+function alternativesOf(value: TrackedValue): { alternatives: AccessSource[] } | Record<string, never> {
+  if (value.flow !== "ambiguous" || !value.alternatives?.every(isBody)) return {};
+  return { alternatives: value.alternatives.map((a) => ({ apiCallId: a.apiCallId, path: a.path })) };
 }
 
 const ARITHMETIC_OPERATORS = new Set<SyntaxKind>([

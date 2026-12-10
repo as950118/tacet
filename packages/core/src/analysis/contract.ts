@@ -1,4 +1,4 @@
-import type { ApiCallInfo, EndpointInfo, PropertyAccessInfo } from "../ir/types.js";
+import type { AccessSource, ApiCallInfo, DataFlowKind, EndpointInfo, PropertyAccessInfo } from "../ir/types.js";
 import { formatAccessPath, pathFor, schemaPathOf } from "../path.js";
 import type { LinkStatus } from "./link.js";
 import type { ProjectModel } from "./model.js";
@@ -63,6 +63,13 @@ export interface ContractCheckOptions {
 }
 
 const SEVERITY_ORDER: Record<Severity, number> = { error: 0, warning: 1, info: 2 };
+
+/** Why a read is not proven to be this API's response, appended to its issue; empty when it is. Such reads never fail. */
+export const FLOW_NOTE: Record<DataFlowKind, string> = {
+  direct: "",
+  derived: " (value passed through a function Tacet could not follow)",
+  ambiguous: " (value may also come from another source)",
+};
 
 /**
  * Verifies frontend API usage against the backend contract: the endpoint
@@ -260,6 +267,24 @@ function explainingWrite(
   });
 }
 
+/** True when `source` is a known response that lacks what `access` reads there, as the frontend's own writes leave it. */
+function sourceLacks(
+  source: AccessSource,
+  access: PropertyAccessInfo,
+  model: ProjectModel,
+  clientWrites: Map<string, PropertyAccessInfo[]>,
+): boolean {
+  const call = model.apiCalls.get(source.apiCallId);
+  const endpointId = model.link(source.apiCallId)?.endpointId;
+  const endpoint = endpointId ? model.endpoints.get(endpointId) : undefined;
+  if (!call || !endpoint) return false;
+  if (endpoint.response === null) return true;
+  const read = { ...access, path: source.path };
+  const result = checkPath(endpoint.response, schemaPathOf(read, call), model, access.source);
+  if (result.status !== "missing") return false;
+  return !(result.reason === "no-such-field" && explainingWrite(read, result.at, clientWrites.get(endpoint.id)));
+}
+
 function checkAccess(
   access: PropertyAccessInfo,
   call: ApiCallInfo,
@@ -277,11 +302,14 @@ function checkAccess(
       apiKey, apiCallId: call.id, accessId: access.id,
     });
   const shown = formatAccessPath(access.path);
-  const derived = access.flow === "derived";
-  const via = derived ? " (value passed through a function Tacet could not follow)" : "";
+  // An ambiguous read is checked against every source of its value: it is wrong when none of them has it.
+  const others = access.flow === "ambiguous" ? access.alternatives : undefined;
+  const proven = access.flow === "direct" || !!others?.every((s) => sourceLacks(s, access, model, clientWrites));
+  const severity = proven ? "error" : "warning";
+  const via = !proven ? FLOW_NOTE[access.flow] : others ? ` (nor do the other ${others.length} source(s) of this value)` : "";
 
   if (endpoint.response === null) {
-    push(derived ? "warning" : "error", "NO_RESPONSE_BODY", `Reads \`${shown}\` but ${endpoint.id} returns no body${via}`);
+    push(severity, "NO_RESPONSE_BODY", `Reads \`${shown}\` but ${endpoint.id} returns no body${via}`);
     return;
   }
   const schemaPath = schemaPathOf(access, call);
@@ -304,7 +332,6 @@ function checkAccess(
       `\`${shown}\` is written by the frontend at ${written.file}:${written.location.line}, not part of the response of ${endpoint.id}`);
     return;
   }
-  const severity = derived ? "warning" : "error";
   if (result.reason === "no-such-field") {
     push(severity, "FIELD_NOT_FOUND",
       `${result.parentType} has no field \`${segment}\` (reading \`${shown}\` from ${endpoint.id})${via}`,

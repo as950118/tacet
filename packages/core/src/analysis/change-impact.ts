@@ -1,6 +1,7 @@
 import type { TacetConfig } from "../config.js";
 import type { ApiCallInfo, BackendManifest, FrontendManifest, PropertyAccessInfo } from "../ir/types.js";
 import { formatAccessPath, pathFor, schemaPathOf } from "../path.js";
+import { FLOW_NOTE } from "./contract.js";
 import { diffBackends, type ApiChange, type EndpointDiff } from "./diff.js";
 import { ProjectModel } from "./model.js";
 
@@ -115,8 +116,8 @@ function impactsOf(
     accessId: null,
   });
   const readSite = (access: PropertyAccessInfo, confidence: Confidence, reason: string): ImpactSite => ({
-    confidence: access.flow === "derived" && confidence !== "POSSIBLE" ? "POSSIBLE" : confidence,
-    reason: access.flow === "derived" ? `${reason} (value passed through a function Tacet could not follow)` : reason,
+    confidence: access.flow !== "direct" ? "POSSIBLE" : confidence,
+    reason: `${reason}${FLOW_NOTE[access.flow]}`,
     file: access.file,
     line: access.location.line,
     column: access.location.column,

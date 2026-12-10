@@ -324,6 +324,40 @@ describe("checkContract", () => {
   });
 });
 
+describe("checkContract with ambiguous reads", () => {
+  const check = (flow: "direct" | "derived" | "ambiguous") =>
+    checkContract(
+      new ProjectModel(
+        frontend([call("c", "GET", "/users/{param}")], [access("a", "c", ["nmae"], { flow }), access("b", "c", ["name", "x"], { flow })]),
+        backend([endpoint("GET", "/users/{id}", t.dto("User"))], [USER]),
+      ),
+    ).issues.map((i) => [i.severity, i.code, i.message.endsWith("(value may also come from another source)")]);
+
+  it("reports a read another source may reach as a warning, never an error", () => {
+    expect(check("ambiguous")).toEqual([
+      ["warning", "FIELD_NOT_FOUND", true],
+      ["warning", "NOT_AN_OBJECT", true],
+    ]);
+    expect(check("direct").map(([severity]) => severity)).toEqual(["error", "error"]);
+  });
+
+  it("keeps it an error when every other source is a known response that lacks it too", () => {
+    const severities = (alternatives: { apiCallId: string; path: string[] }[]) =>
+      checkContract(
+        new ProjectModel(
+          frontend(
+            [call("c", "GET", "/users/{param}"), call("p", "GET", "/profile"), call("q", "GET", "/nowhere")],
+            [access("a", "c", ["email"], { flow: "ambiguous", alternatives })],
+          ),
+          backend([endpoint("GET", "/users/{id}", t.dto("User")), endpoint("GET", "/profile", t.dto("Profile"))], [USER, PROFILE]),
+        ),
+      ).issues.filter((i) => i.accessId === "a").map((i) => i.severity);
+    expect(severities([{ apiCallId: "c", path: ["mail"] }])).toEqual(["error"]);
+    expect(severities([{ apiCallId: "p", path: ["email"] }])).toEqual(["warning"]);
+    expect(severities([{ apiCallId: "c", path: ["mail"] }, { apiCallId: "q", path: ["email"] }])).toEqual(["warning"]);
+  });
+});
+
 describe("ImpactAnalyzer", () => {
   const analyzer = () => new ImpactAnalyzer(sampleModel());
 

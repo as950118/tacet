@@ -105,7 +105,7 @@ Frontend (Phase 1 구현):
 - `RouteInfo.source`: `angular-router`(`RouterModule.forRoot/forChild(routes)`, `provideRouter(routes)`의 배열. `{ path, component, children }`, `loadChildren`(문자열 `'./a/a.module#AModule'`과 `() => import('./a.module').then(m => m.AModule)`)이면 그 모듈이 `forChild`로 선언한 route를 부모 경로 아래에 붙인다. 아무 route도 싣지 않는 `forChild` 배열은 root route다. component id는 클래스의 합성 id `fn:<file>:<ClassName>`) · `vue-router`(`{ path, component }` 객체의 component가 `.vue`: `() => import("./X.vue")` 또는 import한 컴포넌트. 변수에 담긴 route 배열이 `children: [...routes]`로 spread되면 다른 파일이어도 부모 경로 아래로 합친다) · `react-router`(`<Route path element>` JSX, `{ path, element | Component | lazy, children }` 객체, `React.lazy`) · `file-system`(Next.js `pages/`·`app/**/page.tsx`, Remix/React Router `app/routes/`, `package.json` 의존성으로 판단) · `config`(`tacet.config.json`의 `routes`) · `convention`(router가 하나도 없을 때 `pages/`·`views/`·`screens/` 디렉터리의 export된 컴포넌트, path = null). element 안에 감싼 컴포넌트가 있으면 가장 안쪽 프로젝트 컴포넌트를 페이지로 본다(`<RequireAuth><Dashboard/></RequireAuth>` → Dashboard).
 - `request`: 정적으로 알 수 있는 query key(URL의 `?a=`, axios `params`)와 body key(object literal). 알 수 없으면 `null` — 추측하지 않는다.
 - `path`: **응답 body 기준 경로**. `res.data.user.name`(axios)이나 `(await res.json()).user.name`(fetch) 모두 `["user","name"]`로 저장된다. 배열 원소는 `"[]"`(인덱스 타입이 number 계열인 `rows[i]`만. `item[key]`·map 조회처럼 문자열이거나 알 수 없는 인덱스는 필드를 알 수 없으므로 추적을 끝낸다). 따라서 Phase 5에서 DTO 필드와 바로 비교할 수 있다.
-- `flow`: `direct`(응답 body임이 증명됨) · `derived`(추적 불가한 함수를 거침, 예: `transform(user).name`) → Phase 5에서 DEFINITE/POSSIBLE 판정의 근거가 된다.
+- `flow`: `direct`(응답 body임이 증명됨) · `derived`(추적 불가한 함수를 거침, 예: `transform(user).name`) · `ambiguous`(이 API로 귀속했지만 다른 출처도 같은 값에 닿음이 증명됨) → Phase 5에서 DEFINITE/POSSIBLE 판정의 근거가 된다.
 
 GraphQL: GraphQL 연산은 별도 protocol의 endpoint로 모델링한다. `EndpointInfo.protocol` / `ApiCallInfo.protocol`은 `"rest" | "graphql"`
 (없으면 `rest`)이고, `PropertyAccessInfo.source`는 `"code" | "graphql-selection"`(없으면 `code`)이다. `selection`은 gql selection set에서 온
@@ -215,6 +215,22 @@ import와 tsconfig `paths`를 거쳐 따라간다: `SystemConfig.API_SERVER_ROOT
 
 **함수 호출**: 프로젝트 함수의 반환값은 호출마다 인자를 parameter에 묶어 계산하고 원래 binding을 되돌린다(같은 helper를 여러 값으로
 부르거나 재귀 호출해도 섞이지 않는다). 따라갈 수 없는 함수를 거친 값은 인자의 경로를 유지한 `derived`가 된다.
+
+**출처가 여럿인 값** (`candidates.ts`): env는 symbol마다 값 하나만 들고 있으므로, 한 symbol에 닿는 모든 출처를 따로
+기록한다(candidate log). 키는 symbol과 그 값을 묶은 위치다: 파라미터는 프로젝트 함수의 호출부마다(추적 불가한 인자 포함,
+재귀 호출은 새 출처가 아니므로 제외), 클래스 프로퍼티는 `this.x = rhs`·선언 초기값·부모 template의 `@Input` 바인딩마다,
+그 밖의 변수는 추적된 값을 묶는 위치마다. 응답 객체의 프로퍼티를 다른 API 호출의 값이나 추적 불가한 값으로 덮어쓰는
+`group.padList = other.rows`도 기록한다. `null`·`undefined`·`[]`·`{}`·원시 리터럴·인자 없는 `new Model()`은 데이터가 없으므로 출처로 세지 않는다
+(`this.rows = []` 뒤의 `this.rows = res.items`는 출처 하나). 위치를 키로 쓰므로 다음 전파 회차가 같은 위치를 다시 평가하면
+항목이 바뀔 뿐 늘지 않는다. 전파가 고정점에 이르면 log를 한 번 해석한다: 서로 다른 (api 호출, 경로, 형태)가 둘 이상이거나
+추적된 값과 추적 불가한 값이 함께 닿는 symbol, 그리고 덮어쓴 프로퍼티 아래의 경로는 `ambiguous`가 되고, 고정점까지 한 번 더
+전파해 거기서 파생된 값에도 퍼뜨린다. 출처가 하나뿐이면 두 번째 전파는 돌지 않아 결과가 그대로다. `c ? a : b`는 두 가지를
+모두 평가해 같은 규칙(`merge`)으로 합친다. 값은 첫 번째 출처로 귀속되고, 나머지 출처가 모두 추적된 값이면 `alternatives`
+(api 호출과 경로)로 함께 기록된다(필드 진입·wrapper 변화는 출처마다 똑같이 적용하고, 한 출처라도 따라갈 수 없으면 버린다).
+계약 검사는 `ambiguous` 읽기를 모든 출처에 대해 검사한다: 모든 출처가 그 필드를 갖지 않는 알려진 응답이면 error(같은 wrapper를
+두 곳에서 부르는 경우 등), 한 출처라도 갖거나 검증할 수 없거나 추적 불가한 출처가 있으면 `derived`처럼 warning이다.
+출처가 여럿인 클래스 프로퍼티도 `this.x = rhs` 직후에는 값이 하나다: 같은 함수 안에서 읽기를 감싸는 블록의 앞선 문장이
+`this.x`에 대입하고 그 사이 문장(분기·콜백·호출하는 `this` 메서드 포함)이 다시 대입할 수 없으면, 그 읽기는 그 대입의 값을 본다.
 
 **값 wrapper**: React Query/SWR 결과(`.data`), Vue Query 결과(`.data`가 ref), Vue `ref`/`computed`/`toRef`(`.value`),
 `x.value = res.data` 대입을 추적한다. `a ?? b`/`a || b`는 왼쪽을, `a && b`는 오른쪽을 값으로 본다.
@@ -397,9 +413,9 @@ path로 매칭해 등급을 매긴다.
 |---|---|---|---|
 | endpoint 삭제 | 모든 호출 | | |
 | endpoint 이동 | URL을 직접 쓰는 호출 | | client 함수를 거치는 호출 |
-| 필드 삭제 | 그 path(이하)를 읽음 | | 추적 불가 함수를 거쳐 읽음(`derived`) |
-| 타입 변경 | | 그 path를 읽음 | derived |
-| 배열↔객체 | 그 아래를 읽음 (`tags[0]`, `tags.length`) | 값 자체를 사용 | derived |
+| 필드 삭제 | 그 path(이하)를 읽음 | | 추적 불가 함수를 거쳐 읽음(`derived`), 출처가 여럿(`ambiguous`) |
+| 타입 변경 | | 그 path를 읽음 | derived, ambiguous |
+| 배열↔객체 | 그 아래를 읽음 (`tags[0]`, `tags.length`) | 값 자체를 사용 | derived, ambiguous |
 | nullable화 | | 그 아래를 읽음 (`profile.email`) | 값 자체를 사용 |
 | enum 값 삭제 | | | 그 필드를 읽음 |
 | 필수 param/body 필드 추가 | 보내지 않음이 확인됨 | | request key를 정적으로 알 수 없음 |
@@ -452,9 +468,9 @@ frontend의 API 사용을 실제 backend 계약과 대조한다. 범위를 파�
 |---|---|---|
 | `ENDPOINT_NOT_FOUND` | error | backend에 해당 endpoint 없음 (유사 endpoint 제안) |
 | `METHOD_MISMATCH` | error | path는 있지만 그 HTTP method는 없음 |
-| `FIELD_NOT_FOUND` | error (derived면 warning) | 응답 타입에 없는 필드 읽기, 오타면 `Did you mean` |
-| `NOT_AN_ARRAY` / `NOT_AN_OBJECT` | error | 객체를 배열처럼, enum/scalar를 객체처럼 사용 |
-| `NO_RESPONSE_BODY` | error | body가 없는 endpoint의 응답을 읽음 |
+| `FIELD_NOT_FOUND` | error (derived·ambiguous면 warning) | 응답 타입에 없는 필드 읽기, 오타면 `Did you mean` |
+| `NOT_AN_ARRAY` / `NOT_AN_OBJECT` | error (derived·ambiguous면 warning) | 객체를 배열처럼, enum/scalar를 객체처럼 사용 |
+| `NO_RESPONSE_BODY` | error (derived·ambiguous면 warning) | body가 없는 endpoint의 응답을 읽음 |
 | `UNKNOWN_BODY_FIELD` / `MISSING_BODY_FIELD` | warning | request DTO에 없는 key / 필수(non-null) 필드 누락 |
 | `UNKNOWN_QUERY_PARAM` / `MISSING_QUERY_PARAM` | warning | 받지 않는 query param / 필수 param 누락 |
 | `UNRESOLVED_ENDPOINT`, `UNVERIFIABLE_FIELD` | info | 정적으로 확정 불가 (추측하지 않음) |

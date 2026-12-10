@@ -138,11 +138,14 @@ export interface FieldAlias {
 }
 
 /**
- * - direct:  the accessed value is provably the API response body (or a sub-part of it)
- * - derived: the value passed through a function Tacet could not follow (e.g. transform(user)),
- *            so the path is relative to that function's result, not the response body
+ * - direct:    the accessed value is provably the API response body (or a sub-part of it)
+ * - derived:   the value passed through a function Tacet could not follow (e.g. transform(user)),
+ *              so the path is relative to that function's result, not the response body
+ * - ambiguous: the read is attributed to this API, but another source provably reaches the same value: a parameter
+ *              some call site passes something else, a class property also assigned from elsewhere, one branch of
+ *              `c ? a : b`, or a response property the frontend overwrote (`group.padList = other.rows`)
  */
-export type DataFlowKind = "direct" | "derived";
+export type DataFlowKind = "direct" | "derived" | "ambiguous";
 
 /**
  * - code:              a property read written in source code (strict: arrays are only crossed with "[]")
@@ -179,6 +182,16 @@ export interface PropertyAccessInfo {
    * defensive alternatives: when another operand of the chain matches the response, this one is not an error.
    */
   fallbackGroup?: string;
+  /**
+   * With flow `ambiguous`: the other sources of the value read, as responses of other api calls (or other paths of
+   * this one). Absent when one of them is a value Tacet cannot follow. A read none of the sources has is an error.
+   */
+  alternatives?: AccessSource[];
+}
+
+export interface AccessSource {
+  apiCallId: string;
+  path: string[];
 }
 
 export interface FrontendManifest {
