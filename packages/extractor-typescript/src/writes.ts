@@ -92,6 +92,45 @@ export function arrayInsertions(call: Node, evaluate: Evaluate): ClientWrite[] {
   return writes;
 }
 
+const INSERTION_METHODS = new Set(["push", "unshift", "splice"]);
+
+/**
+ * `{ ...item, isDisplay: true }` where `item` is a tracked response object: the copy keeps the response's fields and
+ * adds the literal's own keys, one write per key at `[...item, key]`. Handing the literal to another call
+ * (`http.post(url, { ...item, note })`) builds a request, not a view of the response, so it writes nothing there; the
+ * array methods that store it (`push`, `unshift`, `splice`) do.
+ */
+export function spreadWrites(literal: Node, evaluate: Evaluate): ClientWrite[] {
+  if (!Node.isObjectLiteralExpression(literal) || isRequestArgument(literal)) return [];
+  const writes: ClientWrite[] = [];
+  for (const spread of literal.getProperties().filter(Node.isSpreadAssignment)) {
+    const source = evaluate(spread.getExpression());
+    if (!isBody(source)) continue;
+    for (const property of literal.getProperties()) {
+      const key = literalKey(property);
+      if (key === null) continue;
+      writes.push({
+        node: property,
+        value: { ...source, path: [...source.path, key] },
+        object: memberRootText(spread.getExpression()),
+        code: literal.getText(),
+      });
+    }
+  }
+  return writes;
+}
+
+function isRequestArgument(literal: Node): boolean {
+  let current = literal;
+  while (Node.isParenthesizedExpression(current.getParent()) || Node.isAsExpression(current.getParent())) {
+    current = current.getParentOrThrow();
+  }
+  const call = current.getParent();
+  if (!Node.isCallExpression(call) || !call.getArguments().includes(current)) return false;
+  const callee = call.getExpression();
+  return !(Node.isPropertyAccessExpression(callee) && INSERTION_METHODS.has(callee.getName()));
+}
+
 function unwrapLiteral(node: Node): import("ts-morph").ObjectLiteralExpression | null {
   let current = node;
   while (Node.isParenthesizedExpression(current) || Node.isAsExpression(current) || Node.isSatisfiesExpression(current)) {

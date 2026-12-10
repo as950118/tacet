@@ -35,7 +35,7 @@ import {
 } from "./analyzer.js";
 import type { GraphqlTarget } from "./apollo.js";
 import { extractRoutes } from "./routes.js";
-import { arrayInsertions, isWriteTarget, writeThrough } from "./writes.js";
+import { arrayInsertions, isWriteTarget, spreadWrites, writeThrough } from "./writes.js";
 import {
   VUE_RENDER,
   vueComponentFunctionId,
@@ -327,6 +327,12 @@ function extractFrom(root: string, files: SourceFile[], config: TacetConfig): Fr
 
       if (Node.isCallExpression(node)) {
         for (const w of arrayInsertions(node, (e) => analyzer.evaluate(e))) {
+          recordAccess(w.node, w.value, w.object, w.code, "write");
+        }
+      }
+
+      if (Node.isObjectLiteralExpression(node)) {
+        for (const w of spreadWrites(node, (e) => analyzer.evaluate(e))) {
           recordAccess(w.node, w.value, w.object, w.code, "write");
         }
       }
