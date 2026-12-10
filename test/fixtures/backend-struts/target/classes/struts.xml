@@ -1,0 +1,1 @@
+<struts><package name="stale" namespace="/stale"><action name="old" class="com.example.api.StatusAction"/></package></struts>

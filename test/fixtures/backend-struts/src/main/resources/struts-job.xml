@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE struts PUBLIC "-//Apache Software Foundation//DTD Struts Configuration 2.5//EN"
+        "http://localhost:1/never-fetched/struts-2.5.dtd">
+<struts>
+  <package name="job" namespace="/api/analysis/aoi-job" extends="api-abstract-package">
+    <action name="jobSummary" method="jobSummaryData" class="com.example.api.JobAnalysisAction">
+      <result name="success" type="json">
+        <param name="noCache">true</param>
+        <param name="root">responseBodyDto</param>
+      </result>
+    </action>
+    <action name="jobList" method="jobListData" class="com.example.api.JobAnalysisAction">
+      <result name="success" type="json"><param name="root">responseBodyDto</param></result>
+    </action>
+    <action name="jobCreate" method="create" class="com.example.api.JobAnalysisAction">
+      <result name="success" type="json"><param name="root">responseBodyDto</param></result>
+    </action>
+    <action name="jobExport" method="export" class="com.example.api.JobAnalysisAction">
+      <result name="success" type="stream"><param name="contentType">text/csv</param></result>
+    </action>
+    <action name="user_*" method="{1}" class="com.example.api.StatusAction">
+      <result name="success" type="json"/>
+    </action>
+  </package>
+  <package name="root" namespace="">
+    <action name="status" class="com.example.api.StatusAction">
+      <result type="json"/>
+    </action>
+    <action name="beanBacked" class="statusActionBean"/>
+  </package>
+</struts>
