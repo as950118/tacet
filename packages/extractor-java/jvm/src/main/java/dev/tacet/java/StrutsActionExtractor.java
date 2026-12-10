@@ -210,7 +210,7 @@ final class StrutsActionExtractor {
                     + (extension.isEmpty() ? "" : "." + extension);
             for (String httpMethod : ALL_METHODS) {
                 result.add(new EndpointInfo(
-                        httpMethod + " " + path, httpMethod, path, handler, params, null, response, location));
+                        httpMethod + " " + path, httpMethod, path, handler, params, null, response, location, "rest"));
             }
         }
         return result;
