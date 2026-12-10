@@ -1,5 +1,5 @@
 import type { ApiCallInfo, EndpointInfo, PropertyAccessInfo } from "../ir/types.js";
-import { formatAccessPath, pathFor, translateAliases } from "../path.js";
+import { formatAccessPath, pathFor, schemaPathOf } from "../path.js";
 import type { LinkStatus } from "./link.js";
 import type { ProjectModel } from "./model.js";
 import { checkPath, describeType } from "./type-path.js";
@@ -230,11 +230,6 @@ function matchedFallbackGroups(
     }
   }
   return matched;
-}
-
-/** The path of an access in the schema's field names: a code read under a GraphQL alias is checked as the field it aliases. */
-function schemaPathOf(access: PropertyAccessInfo, call: ApiCallInfo): string[] {
-  return access.source === "graphql-selection" ? access.path : translateAliases(access.path, call.fieldAliases);
 }
 
 /** Fields the frontend adds to response objects (`job.isChecked = true`), per backend endpoint, wherever they are written. */
