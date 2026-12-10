@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import javax.xml.XMLConstants;
@@ -24,12 +25,22 @@ record StrutsConfig(String file, List<Constant> constants, List<Package> package
 
     record Constant(String name, String value) {}
 
-    record Package(String name, String namespace, boolean isAbstract, String defaultResultType, List<Action> actions) {}
+    /**
+     * `defaultResultType` is the `<result-type default="true">` declared in this package itself, null when the
+     * package declares none; `parents` are the `extends` names, which a result type is inherited through.
+     */
+    record Package(
+            String name,
+            String namespace,
+            boolean isAbstract,
+            String defaultResultType,
+            List<String> parents,
+            List<Action> actions) {}
 
     /** `method` and `className` are null when the attribute is absent. */
     record Action(String name, String method, String className, List<Result> results) {}
 
-    /** `type` is already defaulted from the package's `default-result-type`. */
+    /** `type` is null when the result does not name one; the package chain then decides (see `StrutsResultType`). */
     record Result(String name, String type, List<Param> params) {
         Optional<String> param(String paramName) {
             return params.stream().filter(p -> p.name().equals(paramName)).map(Param::value).findFirst();
@@ -57,10 +68,15 @@ record StrutsConfig(String file, List<Constant> constants, List<Package> package
         List<Package> packages = new ArrayList<>();
         for (Element pkg : children(root, "package")) {
             String defaultResultType = children(pkg, "result-types").stream()
-                    .flatMap(types -> children(types, "default-result-type").stream())
+                    .flatMap(types -> children(types, "result-type").stream())
+                    .filter(e -> Boolean.parseBoolean(e.getAttribute("default")))
                     .map(e -> e.getAttribute("name"))
                     .findFirst()
-                    .orElse("dispatcher");
+                    .orElse(null);
+            List<String> parents = Arrays.stream(pkg.getAttribute("extends").split(","))
+                    .map(String::trim)
+                    .filter(name -> !name.isEmpty())
+                    .toList();
             List<Action> actions = new ArrayList<>();
             for (Element action : children(pkg, "action")) {
                 List<Result> results = new ArrayList<>();
@@ -71,7 +87,7 @@ record StrutsConfig(String file, List<Constant> constants, List<Package> package
                     }
                     results.add(new Result(
                             nonEmpty(result.getAttribute("name")).orElse("success"),
-                            nonEmpty(result.getAttribute("type")).orElse(defaultResultType),
+                            nonEmpty(result.getAttribute("type")).orElse(null),
                             List.copyOf(params)));
                 }
                 actions.add(new Action(
@@ -85,6 +101,7 @@ record StrutsConfig(String file, List<Constant> constants, List<Package> package
                     pkg.getAttribute("namespace"),
                     Boolean.parseBoolean(pkg.getAttribute("abstract")),
                     defaultResultType,
+                    parents,
                     List.copyOf(actions)));
         }
         return Optional.of(new StrutsConfig(file, List.copyOf(constants), List.copyOf(packages)));

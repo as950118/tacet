@@ -86,12 +86,16 @@ final class StrutsActionExtractor {
         if (configs.isEmpty()) return List.of();
 
         List<String> extensions = parseExtensions(extensionSetting(configs, propertiesExtensions));
+        Map<String, StrutsConfig.Package> packagesByName = new LinkedHashMap<>();
+        for (StrutsConfig config : configs) {
+            for (StrutsConfig.Package pkg : config.packages()) packagesByName.putIfAbsent(pkg.name(), pkg);
+        }
         Map<String, EndpointInfo> endpoints = new LinkedHashMap<>();
         for (StrutsConfig config : configs) {
             for (StrutsConfig.Package pkg : config.packages()) {
                 if (pkg.isAbstract()) continue;
                 for (StrutsConfig.Action action : pkg.actions()) {
-                    for (EndpointInfo endpoint : endpoints(config, pkg, action, extensions)) {
+                    for (EndpointInfo endpoint : endpoints(config, pkg, action, extensions, packagesByName)) {
                         EndpointInfo previous = endpoints.putIfAbsent(endpoint.id(), endpoint);
                         if (previous != null) {
                             warnings.add("Duplicate Struts endpoint " + endpoint.id() + " in " + previous.handler()
@@ -160,7 +164,11 @@ final class StrutsActionExtractor {
     // ---------------------------------------------------------------------
 
     private List<EndpointInfo> endpoints(
-            StrutsConfig config, StrutsConfig.Package pkg, StrutsConfig.Action action, List<String> extensions) {
+            StrutsConfig config,
+            StrutsConfig.Package pkg,
+            StrutsConfig.Action action,
+            List<String> extensions,
+            Map<String, StrutsConfig.Package> packagesByName) {
         if (action.className() == null) {
             warnings.add("Struts action `" + action.name() + "` in " + config.file() + " has no class; skipped");
             return List.of();
@@ -186,10 +194,14 @@ final class StrutsActionExtractor {
                 .or(() -> declaration.map(d -> index.location(d.getName())))
                 .orElse(new SourceLocation(config.file(), 1, 1));
 
-        Optional<String> rootName = jsonResult(action).flatMap(r -> r.param("root"));
-        List<ParamInfo> params = declaration.map(d -> requestParams(d, rootName.orElse(null))).orElse(List.of());
-        TypeRef response = declaration.map(d -> response(d, action, rootName.orElse(null), handlerMethod))
-                .orElse(null);
+        StrutsConfig.Result decisive = StrutsResultType.decisive(action.results());
+        StrutsResultType resultType = decisive == null
+                ? StrutsResultType.OPAQUE_BODY
+                : StrutsResultType.of(StrutsResultType.effectiveType(decisive, pkg, packagesByName));
+        String rootName = resultType == StrutsResultType.JSON && decisive != null
+                ? decisive.param("root").orElse(null) : null;
+        List<ParamInfo> params = declaration.map(d -> requestParams(d, rootName)).orElse(List.of());
+        TypeRef response = response(resultType, decisive, pkg, packagesByName, declaration, rootName, handlerMethod);
 
         String actionPath = wildcardsToParams(action.name());
         List<EndpointInfo> result = new ArrayList<>();
@@ -261,13 +273,26 @@ final class StrutsActionExtractor {
     // Response
     // ---------------------------------------------------------------------
 
-    private static Optional<StrutsConfig.Result> jsonResult(StrutsConfig.Action action) {
-        return action.results().stream().filter(r -> "json".equalsIgnoreCase(r.type())).findFirst();
+    /** Null only when no body is provably sent; a body of unseen shape is `unknown`, which stays unverifiable. */
+    private TypeRef response(
+            StrutsResultType resultType,
+            StrutsConfig.Result decisive,
+            StrutsConfig.Package pkg,
+            Map<String, StrutsConfig.Package> packagesByName,
+            Optional<TypeDeclaration<?>> declaration,
+            String rootName,
+            Optional<MethodDeclaration> handler) {
+        return switch (resultType) {
+            case NO_BODY -> null;
+            case OPAQUE_BODY -> TypeRef.unknown(decisive == null
+                    ? "Struts action without a declared result"
+                    : "Struts " + StrutsResultType.effectiveType(decisive, pkg, packagesByName) + " result");
+            case JSON -> declaration.map(d -> jsonResponse(d, rootName, handler))
+                    .orElseGet(() -> TypeRef.unknown("Struts json result"));
+        };
     }
 
-    private TypeRef response(
-            TypeDeclaration<?> action, StrutsConfig.Action config, String rootName, Optional<MethodDeclaration> handler) {
-        if (jsonResult(config).isEmpty()) return null;
+    private TypeRef jsonResponse(TypeDeclaration<?> action, String rootName, Optional<MethodDeclaration> handler) {
         if (rootName == null) return actionAsResponse(action);
         if (rootName.contains(".")) {
             warnings.add("Struts json root `" + rootName + "` of " + SourceIndex.fqn(action)

@@ -90,8 +90,36 @@ class StrutsActionExtractorTest {
     }
 
     @Test
-    void nonJsonResultsHaveNoResponse() {
-        assertNull(endpoint("GET " + NS + "/jobExport.do").response());
+    void dispatcherResultIsAnUnknownBodyNotNoBody() {
+        TypeRef unknown = TypeRef.unknown("Struts dispatcher result");
+        assertEquals(unknown, endpoint("GET /plain/list.do").response());
+        assertEquals(TypeRef.unknown("Struts stream result"), endpoint("GET " + NS + "/jobExport.do").response());
+    }
+
+    @Test
+    void redirectResultsHaveNoBody() {
+        assertNull(endpoint("GET /legacy/back.do").response());
+    }
+
+    @Test
+    void defaultResultTypeIsInheritedThroughPackageExtends() {
+        assertEquals(TypeRef.unknown("Struts tiles result"), endpoint("GET /legacy/page.do").response());
+    }
+
+    @Test
+    void successResultDecidesTheBodyOverAnEarlierResult() {
+        assertEquals(TypeRef.dto("com.example.api.StatusAction", List.of()), endpoint("GET /legacy/mixed.do").response());
+    }
+
+    @Test
+    void picksTheDecisiveResultAndEffectiveType() {
+        StrutsConfig.Result noName = new StrutsConfig.Result("input", null, List.of());
+        StrutsConfig.Result success = new StrutsConfig.Result("success", "json", List.of());
+        assertEquals(success, StrutsResultType.decisive(List.of(noName, success)));
+        assertEquals(noName, StrutsResultType.decisive(List.of(noName)));
+        assertNull(StrutsResultType.decisive(List.of()));
+        assertEquals(StrutsResultType.NO_BODY, StrutsResultType.of("redirectAction"));
+        assertEquals(StrutsResultType.OPAQUE_BODY, StrutsResultType.of("my-custom"));
     }
 
     @Test
@@ -119,7 +147,7 @@ class StrutsActionExtractorTest {
     void reportsActionClassesThatAreNotInTheSources() {
         EndpointInfo bean = endpoint("GET /beanBacked.do");
         assertEquals("statusActionBean#execute", bean.handler());
-        assertNull(bean.response());
+        assertEquals(TypeRef.unknown("Struts action without a declared result"), bean.response());
         assertEquals(List.of(), bean.requestParams());
         assertEquals(1, manifest.warnings().size());
         assertTrue(manifest.warnings().get(0).contains("statusActionBean"));

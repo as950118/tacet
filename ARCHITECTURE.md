@@ -208,12 +208,16 @@ nested type / wildcard import / static import 규칙으로 프로젝트 타입�
   `struts.action.extension`(기본 `action,,`)에서 읽고, 빈 항목은 확장자 없는 path다(`,do,action` → `/x`, `/x.do`, `/x.action`).
   Struts는 HTTP method를 제한하지 않으므로 확장자마다 GET/POST/PUT/DELETE/PATCH 5개를 낸다. handler는 `fqcn#method`(기본 `execute`).
 - 응답: 첫 `type="json"` result의 `root` param이 가리키는 property 타입. property는 `getX()`와 Lombok(`@Getter`/`@Data`/`@Value`, field 또는 class)에서
-  만들고 source 상위 클래스까지 따라간다. `root`가 없으면 action 자신의 getter property를 DTO로 쓴다. json이 아닌 result(stream 등)는 응답 없음.
+  만들고 source 상위 클래스까지 따라간다. `root`가 없으면 action 자신의 getter property를 DTO로 쓴다. 
+  응답이 `null`이면 "body가 없음이 증명됨"이라는 뜻이라, result type은 `StrutsResultType` 표로 분류한다. 유효 type은 result의 `type`, 없으면 `<package>` `extends` 체인에서
+  가장 가까운 `<result-type default="true">`, 그것도 없으면 `dispatcher`다. `json`은 위처럼 모델링, `redirect`/`redirectAction`/`httpheader`는 `null`(body 없음),
+  그 외(`dispatcher`(JSP), `freemarker`, `velocity`, `stream`, `plainText`, `chain`, 커스텀/모르는 type)는 body는 있으나 모양을 모르므로 `unknown`(`Struts <type> result`)이고
+  검증 불가(UNVERIFIABLE)로 남는다(에러 아님). result가 여러 개면 `success`(이름 생략 시 기본값), 없으면 첫 result가 결정한다. result가 하나도 없는 action도 `unknown`이다.
 - 제네릭 root(`ResponseBodyDto<Object>`)는 action 메서드의 `<root>.setData(arg)` 호출에서 타입 인자를 추론한다. `arg`는 지역 변수/파라미터/필드의
   선언 타입, `new X()`, 캐스트, source에 있는 메서드의 반환 타입(`service.load(..)`)이어야 한다. 그 외에는 `unknown`으로 둔다.
 - 요청 파라미터: setter property(상위 클래스 포함, Lombok `@Setter`/`@Data` 포함)를 `source: "query"`, `required: false`로 낸다. 객체 property는
   OGNL처럼 `filter.lotName`도 함께 낸다(깊이 3). json root property, `@Autowired` 주입 필드, `HttpServletRequest`/`session` 같은 Aware 속성은 제외.
-- 알려진 한계: `<default-class-ref>`/`<global-results>`, package `extends`에서 상속되는 `default-result-type`, `class`/`method`의 `{1}` 치환
+- 알려진 한계: `<default-class-ref>`/`<global-results>`, `class`/`method`의 `{1}` 치환
   (handler가 `fqcn#{1}`로 남고 응답은 `unknown`/null), Spring bean id로 지정된 class(소스에서 못 찾으면 warning, 응답 없음), 점이 있는 `root`(`a.b`),
   action 안의 다른 메서드를 거쳐 `setData`를 부르는 경우, JSON body 입력(`requestBody`는 항상 없음), endpoint 위치는 XML이 아니라 handler 메서드.
 

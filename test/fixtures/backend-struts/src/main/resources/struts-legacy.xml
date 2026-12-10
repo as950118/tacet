@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<struts>
+  <package name="legacy-base" abstract="true" extends="struts-default">
+    <result-types>
+      <result-type name="tiles" class="org.apache.struts2.views.tiles.TilesResult" default="true"/>
+    </result-types>
+  </package>
+  <package name="legacy" namespace="/legacy" extends="legacy-base">
+    <action name="page" class="com.example.api.StatusAction">
+      <result name="success">/WEB-INF/legacy/page.jsp</result>
+    </action>
+    <action name="back" class="com.example.api.StatusAction">
+      <result name="success" type="redirectAction">page</result>
+    </action>
+    <action name="mixed" class="com.example.api.StatusAction">
+      <result name="input" type="redirect">/login</result>
+      <result name="success" type="json"/>
+    </action>
+  </package>
+  <package name="plain" namespace="/plain" extends="struts-default">
+    <action name="list" class="com.example.api.StatusAction">
+      <result>/WEB-INF/plain/list.jsp</result>
+    </action>
+  </package>
+</struts>
