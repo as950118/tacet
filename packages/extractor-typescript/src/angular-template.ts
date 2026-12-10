@@ -86,7 +86,9 @@ export function addAngularTemplates(project: Project, register: (file: SourceFil
   const selectors = new Map<string, ComponentRef>();
   for (const c of components) for (const tag of c.tags) if (!selectors.has(tag)) selectors.set(tag, c.ref);
 
-  const created: SourceFile[] = [];
+  // Generate every template before adding any file: generation resolves symbols, and each added file invalidates
+  // the program, so interleaving the two rebuilt the whole program once per component.
+  const generated: { virtualPath: string; text: string; template: AngularTemplateSource }[] = [];
   for (const c of components) {
     const template = loadTemplate(c);
     if (!template) continue;
@@ -97,16 +99,22 @@ export function addAngularTemplates(project: Project, register: (file: SourceFil
     } catch {
       continue;
     }
-    const file = project.createSourceFile(virtualPath, text, { overwrite: true });
-    register(file, {
-      displayPath: template.separateFile ? template.path : c.ref.file,
-      componentFile: c.ref.file,
-      className: c.ref.className,
-      separateFile: template.separateFile,
+    generated.push({
+      virtualPath,
+      text,
+      template: {
+        displayPath: template.separateFile ? template.path : c.ref.file,
+        componentFile: c.ref.file,
+        className: c.ref.className,
+        separateFile: template.separateFile,
+      },
     });
-    created.push(file);
   }
-  return created;
+  return generated.map(({ virtualPath, text, template }) => {
+    const file = project.createSourceFile(virtualPath, text, { overwrite: true });
+    register(file, template);
+    return file;
+  });
 }
 
 interface FoundComponent {

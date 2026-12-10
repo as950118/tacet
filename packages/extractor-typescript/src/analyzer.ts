@@ -162,12 +162,22 @@ export class DataFlowAnalyzer {
   ) {}
 
   /** Propagates tracked values through the given files. Run to a fixpoint so declaration order does not matter. */
-  propagate(files: SourceFile[], iterations = 2): void {
-    for (let i = 0; i < iterations; i++) {
+  propagate(files: SourceFile[], maxIterations = 2): void {
+    let previous = "";
+    for (let i = 0; i < maxIterations; i++) {
       for (const file of files) {
         file.forEachDescendant((node) => this.visitForPropagation(node));
       }
+      // Stop at the fixpoint: a pass that bound nothing new would leave every later pass identical too.
+      const state = this.stateFingerprint();
+      if (i >= 1 && state === previous) break;
+      previous = state;
     }
+  }
+
+  private stateFingerprint(): string {
+    const props = [...this.propsEnv.values()].map((bag) => JSON.stringify([...bag]));
+    return JSON.stringify([[...this.env.values()], props, this.setterToState.size]);
   }
 
   get recordedDestructuringAccesses(): RecordedAccess[] {
