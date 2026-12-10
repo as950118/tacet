@@ -162,6 +162,7 @@ Endpoint(method, path, handler, path/query/header 파라미터, request body, re
 backend를 빌드하지 않고 소스만 읽는다. 서비스 간 호출(`@FeignClient`, `@HttpExchange` client), Spring Cloud Gateway
 라우트(`spring.cloud.gateway.routes`), `server.servlet.context-path`도 함께 읽는다(아래 4-3).
 
+GraphQL 서버(build 파일의 graphql-java·Spring for GraphQL·DGS 의존성, 또는 resolver 클래스)인 백엔드는
 `src/main/resources`의 GraphQL SDL(`*.graphqls`, `*.graphql`)도 읽는다. 루트 필드 하나가 endpoint 하나
 (`POST /graphql/query|mutation|subscription/<field>`, `protocol: "graphql"`)이고, 인자는 query param, 도달 가능한 타입은
 `graphql:<Type>` DTO/enum이 된다. `extend type`, `schema { query: X }`, interface를 지원하고 union은 `unknown`(경고)으로 둔다.

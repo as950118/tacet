@@ -128,8 +128,49 @@ class GraphqlSchemaExtractorTest {
         assertEquals("rest", new BackendExtractor().extract(dir).endpoints().get(0).protocol());
     }
 
+    /** Marks `dir` as a GraphQL server: a build file that depends on Spring for GraphQL. */
+    private static void graphqlServer(Path dir) throws IOException {
+        Files.writeString(dir.resolve("build.gradle"),
+                "dependencies { implementation 'org.springframework.boot:spring-boot-starter-graphql' }\n");
+    }
+
+    private static List<String> endpointsOf(Path dir, String schema) throws IOException {
+        Path file = dir.resolve("src/main/resources/schema.graphqls");
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, schema);
+        return new BackendExtractor().extract(dir).endpoints().stream().map(EndpointInfo::id).toList();
+    }
+
+    @Test
+    void ignoresASchemaWithoutAGraphqlServer(@TempDir Path dir) throws IOException {
+        Files.writeString(dir.resolve("pom.xml"), "<project><artifactId>spring-boot-starter-web</artifactId></project>");
+        assertEquals(List.of(), endpointsOf(dir, "type Query { ping: String }"));
+        assertTrue(new BackendExtractor().extract(dir).warnings().stream()
+                .anyMatch(w -> w.startsWith("Ignored 1 GraphQL schema file(s)")));
+    }
+
+    @Test
+    void acceptsAGraphqlServerDependencyOrAResolverClass(@TempDir Path dir) throws IOException {
+        Path kickstart = Files.createDirectories(dir.resolve("kickstart"));
+        Files.writeString(kickstart.resolve("build.gradle"),
+                "dependencies { implementation \"com.graphql-java-kickstart:graphql-spring-boot-starter:${v}\" }\n");
+        assertEquals(List.of("POST /graphql/query/ping"), endpointsOf(kickstart, "type Query { ping: String }"));
+
+        Path dgs = Files.createDirectories(dir.resolve("dgs"));
+        Files.writeString(dgs.resolve("pom.xml"), "<project><groupId>com.netflix.graphql.dgs</groupId></project>");
+        assertEquals(List.of("POST /graphql/query/ping"), endpointsOf(dgs, "type Query { ping: String }"));
+
+        Path resolver = Files.createDirectories(dir.resolve("resolver/src/main/java"));
+        Files.writeString(resolver.resolve("PingController.java"), """
+                @Controller
+                public class PingController { @QueryMapping public String ping() { return "pong"; } }
+                """);
+        assertEquals(List.of("POST /graphql/query/ping"), endpointsOf(dir.resolve("resolver"), "type Query { ping: String }"));
+    }
+
     @Test
     void honoursASchemaBlockThatRenamesTheRootTypes(@TempDir Path dir) throws IOException {
+        graphqlServer(dir);
         Path file = dir.resolve("src/main/resources/api.graphqls");
         Files.createDirectories(file.getParent());
         Files.writeString(file, """
@@ -144,6 +185,7 @@ class GraphqlSchemaExtractorTest {
 
     @Test
     void reportsUnparsableSchemasAndKeepsGoing(@TempDir Path dir) throws IOException {
+        graphqlServer(dir);
         Map<String, String> files = Map.of(
                 "src/main/resources/bad.graphqls", "type Query {",
                 "src/main/resources/ok.graphqls", "type Query { ok: Boolean }");

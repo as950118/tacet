@@ -299,6 +299,10 @@ nested type / wildcard import / static import 규칙으로 프로젝트 타입�
 **GraphQL SDL (`GraphqlSchemaExtractor`, graphql-java 22.3)**
 - `src/main/resources` 아래(build/target 등 제외) `*.graphqls` / `*.graphql`을 파일별로 파싱해 type·extension을 모은다(여러 모듈·디렉터리에 나뉜 스키마와
   `extend type Query`를 지원, 파일을 따로 파싱하므로 location이 정의된 파일을 가리킨다). 파싱 실패 파일은 warning 후 건너뛴다.
+- 백엔드가 GraphQL을 서빙한다는 근거가 있을 때만 스키마를 읽는다: build 파일(`build.gradle(.kts)`, `pom.xml`)에 GraphQL 서버 라이브러리
+  (`graphql-java`·kickstart, `spring-graphql`/`spring-boot-starter-graphql`, `com.netflix.graphql.dgs`)가 있거나, resolver 클래스
+  (`@QueryMapping` 등 Spring for GraphQL·DGS annotation, `GraphQLQueryResolver` 구현, 해당 패키지 import)가 있어야 한다. 근거가 없으면
+  스키마 파일 수를 warning으로 남기고 endpoint를 만들지 않는다(클라이언트용 스키마 사본을 서버 API로 오인하지 않도록).
 - 루트 타입은 `schema { query: X }` 블록이 있으면 그것, 없으면 `Query`/`Mutation`/`Subscription`. 루트 필드마다 endpoint 하나:
   `id = "POST /graphql/<query|mutation|subscription>/<field>"`, `protocol: "graphql"`, `handler = "<RootType>#<field>"`, `response` = 필드 반환 타입,
   `requestParams` = 인자(`source: "query"`, `required` = `!` 이고 기본값 없음). 인자의 input type은 DTO로 등록된다.
