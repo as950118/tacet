@@ -15,6 +15,7 @@ import {
   loadConfig,
   type TacetConfig,
   type FileInfo,
+  type ApiCallInfo,
   type FrontendManifest,
   type LanguageExtractor,
   type PropertyAccessInfo,
@@ -29,6 +30,7 @@ import {
   type FunctionLike,
   type TrackedValue,
 } from "./analyzer.js";
+import type { GraphqlTarget } from "./apollo.js";
 import { extractRoutes } from "./routes.js";
 import {
   VUE_RENDER,
@@ -180,6 +182,49 @@ function extractFrom(root: string, files: SourceFile[], config: TacetConfig): Fr
     });
   };
 
+  /** An Apollo call: one api call per root field of its operation, plus the fields its selection sets read. */
+  const recordGraphqlCall = (node: CallExpression, call: ApiCallInfo, graphql: GraphqlTarget): void => {
+    const { operation, template } = graphql;
+    if (!operation) {
+      manifest.apiCalls.push({ ...call, protocol: "graphql", method: "POST", endpointPattern: null });
+      return;
+    }
+    const sf = template?.getSourceFile();
+    const lines = sf?.getFullText().split(/\r?\n/);
+    const start = template ? sf!.getLineAndColumnAtPos(template.getStart()) : null;
+    for (const field of operation.rootFields) {
+      const apiCallId = `${call.id}#${field.responseKey}`;
+      manifest.apiCalls.push({
+        ...call,
+        id: apiCallId,
+        protocol: "graphql",
+        method: "POST",
+        endpointPattern: `/graphql/${operation.opType}/${field.fieldName}`,
+        request: { queryKeys: field.args, bodyKeys: [] },
+      });
+      if (!sf || !start || !lines) continue;
+      for (const selection of field.selections) {
+        // Line 1 of the document starts after the opening backtick.
+        const line = start.line + selection.line - 1;
+        const column = selection.line === 1 ? start.column + selection.column : selection.column;
+        const id = `gql:${apiCallId}:${selection.path.join(".")}`;
+        accesses.set(id, {
+          id,
+          apiCallId,
+          source: "graphql-selection",
+          object: `data.${field.responseKey}`,
+          path: selection.path,
+          flow: "direct",
+          file: rel(sf),
+          location: { file: rel(sf), line, column },
+          containingFunctionId: functionIdOf(node),
+          containingComponent: componentOf(node),
+          code: truncate(lines[line - 1] ?? ""),
+        });
+      }
+    }
+  };
+
   for (const file of files) {
     manifest.files.push(fileInfo(file, rel, locationOf));
 
@@ -208,7 +253,7 @@ function extractFrom(root: string, files: SourceFile[], config: TacetConfig): Fr
         }
         const target = analyzer.classifyCall(node);
         if (target) {
-          manifest.apiCalls.push({
+          const info: ApiCallInfo = {
             id: callIdOf(node),
             endpointPattern: target.endpoint.pattern,
             method: target.endpoint.method,
@@ -222,7 +267,9 @@ function extractFrom(root: string, files: SourceFile[], config: TacetConfig): Fr
             request: target.request,
             returnVarType: boundVariableType(node),
             code: truncate(node.getText()),
-          });
+          };
+          if (target.graphql) recordGraphqlCall(node, info, target.graphql);
+          else manifest.apiCalls.push(info);
         }
       }
 

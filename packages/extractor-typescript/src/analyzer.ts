@@ -10,6 +10,7 @@ import {
 } from "@tacet-api/core";
 import { objectLiteralKeys, resolveEndpointExpression, resolveStaticString, resolveUrlQueryKeys } from "./endpoint.js";
 import { angularHttpCall, RX_OPERATORS, RX_TO_PROMISE, rxjsImportName } from "./angular.js";
+import { apolloCall, type GraphqlTarget } from "./apollo.js";
 import { VUE_DEFINE_PROPS, VUE_RENDER, VUE_UNREF } from "./vue.js";
 
 /**
@@ -18,8 +19,18 @@ import { VUE_DEFINE_PROPS, VUE_RENDER, VUE_UNREF } from "./vue.js";
  * - fetchResponse: a fetch() Response; `.json()` yields the body. Also the kind of an Angular call whose
  *                  result has no body shape to follow (`responseType: 'blob'`, `observe: 'events'`)
  * - httpResponse: an Angular `HttpResponse` (`observe: 'response'`); `.body` is the body
+ * - graphqlResult: an Apollo result; `.data` is the `graphqlData`
+ * - graphqlData:   an Apollo `data`; `.<responseKey>` is the body of the api call `<apiCallId>#<responseKey>`
+ * - graphqlQueryRef: an `apollo.watchQuery()` handle; `.valueChanges` emits `graphqlResult`s
  */
-export type ValueKind = "body" | "envelope" | "fetchResponse" | "httpResponse";
+export type ValueKind =
+  | "body"
+  | "envelope"
+  | "fetchResponse"
+  | "httpResponse"
+  | "graphqlResult"
+  | "graphqlData"
+  | "graphqlQueryRef";
 
 /**
  * Containers around a value, outermost first:
@@ -62,6 +73,10 @@ export interface ApiCallTarget {
   flow: DataFlowKind;
   /** Index of the URL among the call's arguments; 0 when absent. */
   urlArgIndex?: number;
+  /** An Apollo call: the extractor emits one api call per root field of its operation instead of `endpoint`. */
+  graphql?: GraphqlTarget;
+  /** Response key of the root field a wrapper returns (`data.<key>`): values of the call are bodies of `<callId>#<key>`. */
+  resultKey?: string;
 }
 
 export interface RecordedAccess {
@@ -84,6 +99,8 @@ interface WrapperInfo {
   resultPath: string[];
   resultWrappers?: ValueWrapper[];
   flow: DataFlowKind;
+  graphql?: GraphqlTarget;
+  resultKey?: string;
 }
 
 const AXIOS_METHODS = new Set(["get", "post", "put", "delete", "patch"]);
@@ -393,8 +410,9 @@ export class DataFlowAnalyzer {
   private evaluateCall(call: CallExpression): TrackedValue | null {
     const target = this.classifyCall(call);
     if (target) {
+      const callId = this.callIdOf(call);
       return {
-        apiCallId: this.callIdOf(call),
+        apiCallId: target.resultKey ? `${callId}#${target.resultKey}` : callId,
         kind: target.resultKind,
         path: target.resultPath,
         flow: target.flow,
@@ -646,6 +664,22 @@ export class DataFlowAnalyzer {
       };
     }
 
+    const apollo = apolloCall(call);
+    if (apollo) {
+      return {
+        endpoint: { pattern: null, method: "POST" },
+        baseUrl: null,
+        request: UNKNOWN_REQUEST,
+        wrapper: null,
+        resolution: "direct",
+        resultKind: apollo.resultKind,
+        resultPath: [],
+        resultWrappers: apollo.resultWrappers,
+        flow: "direct",
+        graphql: apollo.graphql,
+      };
+    }
+
     if (key === "fetch" || key === "window.fetch") {
       return {
         endpoint: {
@@ -675,6 +709,8 @@ export class DataFlowAnalyzer {
         resultPath: wrapper.resultPath,
         resultWrappers: wrapper.resultWrappers,
         flow: wrapper.flow,
+        graphql: wrapper.graphql,
+        resultKey: wrapper.resultKey,
       };
     }
     return null;
@@ -713,9 +749,10 @@ export class DataFlowAnalyzer {
     if (!result || !innerCall || !innerTarget) return null;
 
     const urlParamIndex = paramIndexOfUrlArg(fn, innerCall, innerTarget.urlArgIndex ?? 0);
+    const innerId = this.callIdOf(innerCall);
     const info: WrapperInfo = {
       endpointFor: (call) => {
-        if (innerTarget.endpoint.pattern !== null || urlParamIndex === null) {
+        if (innerTarget.endpoint.pattern !== null || urlParamIndex === null || innerTarget.graphql) {
           return innerTarget.endpoint;
         }
         const arg = call.getArguments()[urlParamIndex];
@@ -729,6 +766,9 @@ export class DataFlowAnalyzer {
       resultPath: result.path,
       resultWrappers: result.wrappers,
       flow: result.flow,
+      // The wrapper's own call site reports the operation's root fields; its selections belong to the inner call.
+      ...(innerTarget.graphql ? { graphql: { operation: innerTarget.graphql.operation, template: null } } : {}),
+      ...(result.apiCallId.startsWith(`${innerId}#`) ? { resultKey: result.apiCallId.slice(innerId.length + 1) } : {}),
     };
     this.wrappers.set(fn, info);
     return info;
@@ -737,7 +777,10 @@ export class DataFlowAnalyzer {
   private findInnerApiCall(fn: FunctionLike, apiCallId: string): CallExpression | undefined {
     return fn
       .getDescendantsOfKind(SyntaxKind.CallExpression)
-      .find((c) => this.callIdOf(c) === apiCallId);
+      .find((c) => {
+        const id = this.callIdOf(c);
+        return id === apiCallId || apiCallId.startsWith(`${id}#`);
+      });
   }
 }
 
@@ -758,6 +801,13 @@ function step(value: TrackedValue | null, segment: string): TrackedValue | null 
   if (value.kind === "body") return { ...value, path: [...value.path, segment] };
   if (value.kind === "envelope" && segment === "data") return { ...value, kind: "body" };
   if (value.kind === "httpResponse" && segment === "body") return { ...value, kind: "body" };
+  if (value.kind === "graphqlResult" && segment === "data") return { ...value, kind: "graphqlData" };
+  if (value.kind === "graphqlQueryRef" && segment === "valueChanges") {
+    return { ...value, kind: "graphqlResult", wrappers: ["observable"] };
+  }
+  if (value.kind === "graphqlData") {
+    return { ...value, kind: "body", apiCallId: `${value.apiCallId}#${segment}`, path: [] };
+  }
   return null;
 }
 
