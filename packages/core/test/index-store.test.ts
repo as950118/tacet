@@ -63,6 +63,21 @@ describe.each(backends)("IndexStore on $name", ({ location }) => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it("keeps the graphql protocol and selection source through the store", async () => {
+    const front = frontend(
+      [call("call:g", "POST", "/graphql/query/jobs", { protocol: "graphql" })],
+      [access("prop:g", "call:g", ["name"], { source: "graphql-selection" })],
+    );
+    await store.writeManifest(front);
+    const read = (await store.readFrontendManifest())!;
+    expect(read.apiCalls[0].protocol).toBe("graphql");
+    expect(read.propertyAccesses[0].source).toBe("graphql-selection");
+
+    const back = backend([endpoint("POST", "/graphql/query/jobs", null, { protocol: "graphql" })]);
+    await store.writeBackendManifest(back);
+    expect((await store.readBackendManifest())!.endpoints[0].protocol).toBe("graphql");
+  });
+
   it("writes a frontend manifest and reads it back", async () => {
     const manifest = sampleFrontend();
     const update = await store.writeManifest(manifest);

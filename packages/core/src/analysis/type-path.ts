@@ -1,4 +1,4 @@
-import type { DtoInfo, EnumInfo, TypeRef } from "../ir/types.js";
+import type { DtoInfo, EnumInfo, PropertyAccessSource, TypeRef } from "../ir/types.js";
 
 export interface TypeLookup {
   dtos: Map<string, DtoInfo>;
@@ -25,13 +25,25 @@ const STRING_LIKE = new Set(["String", "CharSequence", "char", "Character"]);
  * Walks a body-relative access path (as recorded by frontend extractors, "[]"
  * = array element) through a backend response type.
  */
-export function checkPath(root: TypeRef, path: string[], lookup: TypeLookup): PathCheck {
+export function checkPath(
+  root: TypeRef,
+  path: string[],
+  lookup: TypeLookup,
+  source: PropertyAccessSource = "code",
+): PathCheck {
   let current = root;
   let bindings: Bindings = new Map();
 
   for (let i = 0; i < path.length; i++) {
     const segment = path[i];
     const type = resolve(current, bindings);
+
+    // A GraphQL selection set does not mark lists, so a field read on a list means its elements' field.
+    if (source === "graphql-selection" && type.kind === "array" && segment !== "[]") {
+      current = type.element;
+      i--;
+      continue;
+    }
 
     switch (type.kind) {
       case "dto": {

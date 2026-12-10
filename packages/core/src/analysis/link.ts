@@ -27,18 +27,23 @@ interface PreparedEndpoint {
 /** Links frontend API calls to backend endpoints by method + normalized path. */
 export class EndpointLinker {
   private readonly endpoints: PreparedEndpoint[];
+  private readonly graphql: PreparedEndpoint[];
 
   constructor(
     endpoints: EndpointInfo[],
     private readonly linking: LinkingConfig = {},
   ) {
-    this.endpoints = endpoints.map((endpoint) => ({
+    this.graphql = endpoints
+      .filter(isGraphql)
+      .map((endpoint) => ({ endpoint, segments: segmentsOf(normalizePath(endpoint.path)) }));
+    this.endpoints = endpoints.filter((e) => !isGraphql(e)).map((endpoint) => ({
       endpoint,
       segments: segmentsOf(joinPath(linking.backendBasePath, normalizePath(endpoint.path))),
     }));
   }
 
   link(call: ApiCallInfo): ApiLink {
+    if (call.protocol === "graphql") return this.linkGraphql(call);
     if (call.endpointPattern === null || call.method === null) {
       return { apiCallId: call.id, endpointId: null, candidates: [], status: "unresolved" };
     }
@@ -63,6 +68,23 @@ export class EndpointLinker {
       if (!best || (best.status === "not-found" && link.status === "method-mismatch")) best = link;
     }
     return best!;
+  }
+
+  /** A GraphQL operation is identified by its operation type and field alone: no base path, rewrite or gateway applies. */
+  private linkGraphql(call: ApiCallInfo): ApiLink {
+    const base = { apiCallId: call.id, endpointId: null, candidates: [] };
+    if (call.endpointPattern === null) return { ...base, status: "unresolved" };
+    const path = normalizePath(call.endpointPattern);
+    const exact = this.graphql.find((e) => normalizePath(e.endpoint.path) === path);
+    if (exact) return { ...base, status: "matched", endpointId: exact.endpoint.id };
+    const segments = segmentsOf(path);
+    const candidates = this.graphql
+      .map((e) => ({ id: e.endpoint.id, similarity: similarity(segments, e.segments) }))
+      .filter((e) => e.similarity > 1)
+      .sort((a, b) => b.similarity - a.similarity || a.id.localeCompare(b.id))
+      .slice(0, 3)
+      .map((e) => e.id);
+    return { ...base, status: "not-found", candidates };
   }
 
   private match(id: string, method: HttpMethod, path: string): ApiLink {
@@ -109,6 +131,10 @@ export class EndpointLinker {
     }
     return path;
   }
+}
+
+function isGraphql(endpoint: EndpointInfo): boolean {
+  return endpoint.protocol === "graphql";
 }
 
 function hasPrefix(path: string, prefix: string): boolean {

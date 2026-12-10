@@ -24,3 +24,11 @@ export function joinPath(base: string | undefined, path: string): string {
 export function formatAccessPath(path: string[]): string {
   return path.reduce((out, segment) => (segment === "[]" ? `${out}[]` : out ? `${out}.${segment}` : segment), "");
 }
+
+/**
+ * `path` (a backend response path, "[]" = array element) in the form comparable to a frontend read: a GraphQL
+ * selection never writes "[]", so the markers are dropped for it. Code reads compare as they are.
+ */
+export function pathFor(access: { source?: "code" | "graphql-selection" }, path: string[]): string[] {
+  return access.source === "graphql-selection" ? path.filter((segment) => segment !== "[]") : path;
+}

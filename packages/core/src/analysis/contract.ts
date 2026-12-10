@@ -222,7 +222,7 @@ function matchedFallbackGroups(
     const response = endpointId ? model.endpoints.get(endpointId)?.response : null;
     if (!response) continue;
     for (const access of accesses.get(call.id) ?? []) {
-      if (access.fallbackGroup && checkPath(response, access.path, model).status === "ok") {
+      if (access.fallbackGroup && checkPath(response, access.path, model, access.source).status === "ok") {
         matched.add(access.fallbackGroup);
       }
     }
@@ -253,7 +253,7 @@ function checkAccess(
     push(derived ? "warning" : "error", "NO_RESPONSE_BODY", `Reads \`${shown}\` but ${endpoint.id} returns no body${via}`);
     return;
   }
-  const result = checkPath(endpoint.response, access.path, model);
+  const result = checkPath(endpoint.response, access.path, model, access.source);
   if (result.status === "ok") return;
   if (result.status === "unverifiable") {
     push("info", "UNVERIFIABLE_FIELD", `Cannot verify \`${shown}\`: type \`${result.typeName}\` is not known`);

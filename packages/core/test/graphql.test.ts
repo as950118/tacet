@@ -1,0 +1,85 @@
+import { describe, expect, it } from "vitest";
+import { checkContract } from "../src/analysis/contract.js";
+import { EndpointLinker } from "../src/analysis/link.js";
+import { ProjectModel } from "../src/analysis/model.js";
+import { checkPath } from "../src/analysis/type-path.js";
+import { access, backend, call, dto, endpoint, frontend, t } from "./builders.js";
+
+const JOB = dto("graphql:Job", { id: t.scalar("ID"), name: t.scalar("String"), tags: t.array(t.dto("graphql:Tag")) });
+const TAG = dto("graphql:Tag", { label: t.scalar("String") });
+const lookup = { dtos: new Map([JOB, TAG].map((d) => [d.id, d])), enums: new Map() };
+
+const gqlEndpoint = (opType: string, field: string, response = t.array(t.dto("graphql:Job"))) =>
+  endpoint("POST", `/graphql/${opType}/${field}`, response, { protocol: "graphql" });
+const gqlCall = (id: string, path: string | null, extra = {}) =>
+  call(id, "POST", path, { protocol: "graphql", ...extra });
+
+describe("EndpointLinker with GraphQL", () => {
+  const linker = new EndpointLinker(
+    [gqlEndpoint("query", "jobs"), gqlEndpoint("mutation", "saveJob"), endpoint("POST", "/api/jobs", null)],
+    { frontendBasePath: "/api", backendBasePath: "/v1", pathRewrites: { "/graphql": "/other" } },
+  );
+
+  it("matches a graphql call by exact path and ignores base paths and rewrites", () => {
+    const link = linker.link(gqlCall("c", "/graphql/query/jobs"));
+    expect(link).toMatchObject({ status: "matched", endpointId: "POST /graphql/query/jobs" });
+  });
+
+  it("reports an unknown field as not-found with same-operation candidates", () => {
+    const link = linker.link(gqlCall("c", "/graphql/query/jobz"));
+    expect(link).toMatchObject({ status: "not-found", endpointId: null, candidates: ["POST /graphql/query/jobs"] });
+  });
+
+  it("does not match a graphql call to a rest endpoint with the same path", () => {
+    const rest = new EndpointLinker([endpoint("POST", "/graphql/query/jobs", null)]);
+    expect(rest.link(gqlCall("c", "/graphql/query/jobs")).status).toBe("not-found");
+  });
+
+  it("does not match a rest call to a graphql endpoint", () => {
+    const only = new EndpointLinker([gqlEndpoint("query", "jobs")]);
+    expect(only.link(call("c", "POST", "/graphql/query/jobs")).status).toBe("not-found");
+  });
+
+  it("marks a graphql call without a path as unresolved", () => {
+    expect(linker.link(gqlCall("c", null)).status).toBe("unresolved");
+  });
+});
+
+describe("checkPath for GraphQL selections", () => {
+  const root = t.array(t.dto("graphql:Job"));
+
+  it("descends arrays automatically for graphql-selection reads", () => {
+    expect(checkPath(root, ["name"], lookup, "graphql-selection")).toMatchObject({ status: "ok" });
+    expect(checkPath(root, ["tags", "label"], lookup, "graphql-selection")).toMatchObject({ status: "ok" });
+  });
+
+  it("still reports a missing field through the array", () => {
+    expect(checkPath(root, ["tags", "nope"], lookup, "graphql-selection")).toMatchObject({
+      status: "missing",
+      reason: "no-such-field",
+    });
+  });
+
+  it("keeps code reads strict", () => {
+    expect(checkPath(root, ["name"], lookup)).toMatchObject({ status: "missing", reason: "not-an-object" });
+    expect(checkPath(root, ["[]", "name"], lookup)).toMatchObject({ status: "ok" });
+  });
+});
+
+describe("checkContract with GraphQL", () => {
+  it("flags a selected field the schema lacks and accepts the rest", () => {
+    const model = new ProjectModel(
+      frontend(
+        [gqlCall("c#jobs", "/graphql/query/jobs")],
+        [
+          access("a1", "c#jobs", ["name"], { source: "graphql-selection" }),
+          access("a2", "c#jobs", ["tags", "label"], { source: "graphql-selection" }),
+          access("a3", "c#jobs", ["gone"], { source: "graphql-selection" }),
+        ],
+      ),
+      backend([gqlEndpoint("query", "jobs")], [JOB, TAG]),
+    );
+    const report = checkContract(model);
+    expect(report.issues.map((i) => [i.code, i.accessId])).toEqual([["FIELD_NOT_FOUND", "a3"]]);
+  });
+});

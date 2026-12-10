@@ -164,7 +164,8 @@ export function analyzeUsage(inputs: UsageInput[]): UsageReport {
       })),
       services: serviceUses.get(endpoint.id) ?? [],
       otherMethodsUsed: [...(pathsUsed.get(path) ?? [])].filter((m) => m !== endpoint.method).sort(),
-      routes: routes.length > 0 ? routesTo(endpoint, patterns, backendBasePath) : null,
+      // A GraphQL endpoint is a virtual path; the gateway forwards the schema's single URL, which is not recorded.
+      routes: routes.length > 0 &&endpoint.protocol !== "graphql" ? routesTo(endpoint, patterns, backendBasePath) : null,
     };
   });
 

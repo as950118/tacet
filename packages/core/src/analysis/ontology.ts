@@ -1,4 +1,4 @@
-import type { ApiCallInfo, EndpointInfo, FunctionInfo, RouteInfo, TypeRef } from "../ir/types.js";
+import type { ApiCallInfo, EndpointInfo, FunctionInfo, PropertyAccessSource, RouteInfo, TypeRef } from "../ir/types.js";
 import type { CommonApisConfig } from "../config.js";
 import { formatAccessPath } from "../path.js";
 import type { ApiUsage } from "./impact.js";
@@ -286,7 +286,7 @@ export function buildOntology(model: ProjectModel, options: OntologyOptions = {}
     for (const access of model.accessesOf(call.id)) {
       const reader = ownerOf(access.containingFunctionId);
       if (!reader) continue;
-      const field = responseField(call, access.path);
+      const field = responseField(call, access.path, access.source);
       triple(functionEntity(reader), "reads", field ?? api, evidenceOf(access));
       const list = readsByEntity.get(reader.id) ?? readsByEntity.set(reader.id, []).get(reader.id)!;
       list.push({ apiKey: model.apiKeyOf(call), endpoint: api, path: formatAccessPath(access.path) });
@@ -437,14 +437,14 @@ export function buildOntology(model: ProjectModel, options: OntologyOptions = {}
   }
 
   /** The DTO field an access path ends in, e.g. ["profile", "email"] → field:...Profile.email. */
-  function responseField(call: ApiCallInfo, path: string[]): string | null {
+  function responseField(call: ApiCallInfo, path: string[], source?: PropertyAccessSource): string | null {
     const endpointId = model.link(call.id)?.endpointId;
     const response = endpointId ? model.endpoints.get(endpointId)?.response : null;
     if (!response) return null;
     const segments = [...path];
     while (segments.length && (segments.at(-1) === "[]" || segments.at(-1) === "length")) segments.pop();
     if (!segments.length) return null;
-    const parent = checkPath(response, segments.slice(0, -1), lookup);
+    const parent = checkPath(response, segments.slice(0, -1), lookup, source);
     if (parent.status !== "ok" || parent.type.kind !== "dto") return null;
     const dto = model.dtos.get(parent.type.dtoId);
     if (!dto?.fields.some((f) => f.name === segments.at(-1))) return null;
