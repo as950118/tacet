@@ -9,7 +9,15 @@ import {
   type RequestShape,
 } from "@tacet-api/core";
 import { objectLiteralKeys, resolveEndpointExpression, resolveStaticString, resolveUrlQueryKeys } from "./endpoint.js";
-import { angularHttpCall, RX_OPERATORS, RX_TO_PROMISE, rxjsImportName } from "./angular.js";
+import {
+  ANGULAR_ASYNC,
+  angularHttpCall,
+  angularInputTargets,
+  RX_OPERATORS,
+  RX_TO_PROMISE,
+  rxjsImportName,
+  TEMPLATE_CTX,
+} from "./angular.js";
 import { apolloCall, type GraphqlTarget } from "./apollo.js";
 import { VUE_DEFINE_PROPS, VUE_RENDER, VUE_UNREF } from "./vue.js";
 
@@ -154,12 +162,22 @@ export class DataFlowAnalyzer {
   ) {}
 
   /** Propagates tracked values through the given files. Run to a fixpoint so declaration order does not matter. */
-  propagate(files: SourceFile[], iterations = 2): void {
-    for (let i = 0; i < iterations; i++) {
+  propagate(files: SourceFile[], maxIterations = 2): void {
+    let previous = "";
+    for (let i = 0; i < maxIterations; i++) {
       for (const file of files) {
         file.forEachDescendant((node) => this.visitForPropagation(node));
       }
+      // Stop at the fixpoint: a pass that bound nothing new would leave every later pass identical too.
+      const state = this.stateFingerprint();
+      if (i >= 1 && state === previous) break;
+      previous = state;
     }
+  }
+
+  private stateFingerprint(): string {
+    const props = [...this.propsEnv.values()].map((bag) => JSON.stringify([...bag]));
+    return JSON.stringify([[...this.env.values()], props, this.setterToState.size]);
   }
 
   get recordedDestructuringAccesses(): RecordedAccess[] {
@@ -195,7 +213,8 @@ export class DataFlowAnalyzer {
       if (props) return props.get(e.getName()) ?? null;
       const baseValue = this.evaluate(base);
       if (baseValue) return step(baseValue, e.getName());
-      return Node.isThisExpression(unwrap(base)) ? this.readClassProperty(e) : null;
+      // Class state is read through `this`, or through the typed `__ctx` parameter of Angular template code.
+      return Node.isThisExpression(unwrap(base)) || isTemplateContext(base) ? this.readClassProperty(e) : null;
     }
     if (Node.isElementAccessExpression(e)) {
       const arg = e.getArgumentExpression();
@@ -358,11 +377,15 @@ export class DataFlowAnalyzer {
     this.bindProp(propsParam.getNameNode(), attr.getNameNode().getText(), value, expr);
   }
 
-  /** `__tacetRender(Comp, { user: ... })` from a Vue template: binds the values to Comp's `defineProps()`. */
+  /**
+   * `__tacetRender(Comp, { user: ... })` from a Vue template: binds the values to Comp's `defineProps()`.
+   * From an Angular template, Comp is a component class and the values go to its `@Input()` members.
+   */
   private bindVueComponentProps(args: Node[]): void {
     const [componentExpr, propsExpr] = args;
     if (!componentExpr || !Node.isObjectLiteralExpression(propsExpr)) return;
     const decl = targetSymbol(componentExpr)?.getDeclarations()[0];
+    if (Node.isClassDeclaration(decl)) return this.bindAngularInputs(decl, propsExpr);
     const propsTarget = decl ? vuePropsDeclaration(decl.getSourceFile()) : undefined;
     if (!propsTarget) return;
     for (const prop of propsExpr.getProperties()) {
@@ -372,6 +395,25 @@ export class DataFlowAnalyzer {
       const nameNode = prop.getNameNode();
       const name = Node.isStringLiteral(nameNode) ? nameNode.getLiteralValue() : nameNode.getText();
       if (value && init) this.bindProp(propsTarget, name, value, init);
+    }
+  }
+
+  /** A parent template binding `[job]="row"`: the value goes to the child's `@Input() job` property, or its setter's parameter. */
+  private bindAngularInputs(component: import("ts-morph").ClassDeclaration, props: import("ts-morph").ObjectLiteralExpression): void {
+    const inputs = angularInputTargets(component);
+    for (const prop of props.getProperties()) {
+      if (!Node.isPropertyAssignment(prop)) continue;
+      const target = inputs.get(propertyKey(prop.getNameNode()));
+      const init = prop.getInitializer();
+      const value = init ? this.evaluate(init) : null;
+      if (!target || !init || !value) continue;
+      if (Node.isSetAccessorDeclaration(target)) {
+        const param = target.getParameters()[0];
+        if (param) this.bindTarget(param.getNameNode(), value, init.getText(), param);
+      } else {
+        const sym = symbolOf(target);
+        if (sym) this.env.set(sym, value);
+      }
     }
   }
 
@@ -431,6 +473,11 @@ export class DataFlowAnalyzer {
     if (calleeText === VUE_RENDER) {
       this.bindVueComponentProps(args);
       return null;
+    }
+    if (calleeText === ANGULAR_ASYNC) {
+      // `rows$ | async`: the template subscribes, so it sees what the Observable emits.
+      const stream = args[0] ? this.evaluate(args[0]) : null;
+      return stream?.wrappers?.[0] === "observable" ? unwrapObservable(stream) : null;
     }
     if (Node.isIdentifier(callee) && RX_TO_PROMISE.has(rxjsImportName(callee) ?? "")) {
       const stream = args[0] ? this.evaluate(args[0]) : null;
@@ -820,6 +867,15 @@ function unwrapObservable(value: TrackedValue): TrackedValue {
   return { ...value, wrappers: (value.wrappers ?? []).slice(1) };
 }
 
+/** The `__ctx` parameter of generated template code: the component instance the template reads. */
+function isTemplateContext(node: Node): boolean {
+  return Node.isIdentifier(unwrap(node)) && unwrap(node).getText() === TEMPLATE_CTX;
+}
+
+function propertyKey(name: Node): string {
+  return Node.isStringLiteral(name) ? name.getLiteralValue() : name.getText();
+}
+
 /** A callback argument: an inline function, or a reference to a project function / method. */
 function callbackOf(node: Node | undefined): FunctionLike | null {
   if (!node) return null;
@@ -828,10 +884,11 @@ function callbackOf(node: Node | undefined): FunctionLike | null {
 
 /** Symbol of the class property (declared field or constructor parameter property) a member access names. */
 function classPropertySymbol(access: import("ts-morph").PropertyAccessExpression): SymbolKey | undefined {
-  const symbol = access.getNameNode().getSymbol();
-  const decl = symbol?.getDeclarations()[0];
+  const decl = access.getNameNode().getSymbol()?.getDeclarations()[0];
   const isClassProperty = Node.isPropertyDeclaration(decl) || (Node.isParameterDeclaration(decl) && decl.isParameterProperty());
-  return isClassProperty ? symbol?.compilerSymbol : undefined;
+  // The declaration's own symbol: a member read through `this` or a typed `__ctx` can be a transient copy
+  // (`total = 0` reached through `this` is not the symbol `__ctx.total` resolves to), so identity is by declaration.
+  return isClassProperty ? decl.getSymbol()?.compilerSymbol : undefined;
 }
 
 function unwrapRef(value: TrackedValue): TrackedValue {

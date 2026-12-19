@@ -44,6 +44,7 @@
     "build": "tsc -b tsconfig.json"
   },
   "dependencies": {
+    "@angular/compiler": "^21.2.27",
     "@tacet-api/core": "^0.1.2",
     "@vue/compiler-dom": "^3.5.43",
     "graphql": "^16.15.0",

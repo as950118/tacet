@@ -1392,7 +1392,7 @@ const SCRIPT = `
     if (matrix) { renderMatrix(); return; }
     if (!O.pages.length) {
       document.getElementById("pa-list").textContent = "";
-      document.getElementById("pa-detail").textContent = "No pages found. Add routes to tacet.config.json, or use React Router / vue-router / Next.js / Remix routing.";
+      document.getElementById("pa-detail").textContent = "No pages found. Add routes to tacet.config.json, or use React Router / vue-router / Angular Router / Next.js / Remix routing.";
       return;
     }
     document.getElementById("pa-only-common").hidden = !(paMode === "apis" && paOnlyCommon);
