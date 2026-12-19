@@ -111,4 +111,45 @@ export async function f() {
     });
     expect(summarize(m, "write")).toEqual([]);
   });
+  it("records the keys a spread copy adds to a tracked response element, wherever the copy is stored", () => {
+    const m = extract({
+      "a.ts": `import { HttpClient } from '@angular/common/http';
+import { Component } from '@angular/core';
+@Component({ selector: 'x', template: '' })
+export class ItemList {
+  items: any[] = [];
+  shown: any[] = [];
+  constructor(private http: HttpClient) {}
+  load() {
+    this.http.get<any[]>('/api/items').subscribe((res) => {
+      this.items = res;
+      this.items = this.items.map((item) => {
+        return { ...item, isDisplay: true };
+      });
+      this.shown.push({ ...res[0], 'row-no': 1, ...{ ignored: 1 } });
+      const copy = { ...res[1], selected: false, [computed()]: 1 };
+    });
+  }
+  visible() {
+    return this.items.filter((item) => item.isDisplay);
+  }
+}
+declare function computed(): string;`,
+    });
+    expect(summarize(m, "write")).toEqual(["[].isDisplay@12", "[].row-no@14", "[].selected@15"]);
+    expect(summarize(m, "read")).toContain("[].isDisplay@19");
+  });
+
+  it("does not treat a spread request body or a spread of an untracked object as a write", () => {
+    const m = extract({
+      "a.ts": `import axios from 'axios';
+export async function f(note: string, local: any) {
+  const { data } = await axios.get('/api/items');
+  await axios.post('/api/save', { ...data.items[0], note });
+  const mine = { ...local, flag: true };
+  return [mine, data.items[0].name];
+}`,
+    });
+    expect(summarize(m, "write")).toEqual([]);
+  });
 });

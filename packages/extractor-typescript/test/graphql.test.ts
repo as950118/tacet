@@ -38,6 +38,15 @@ describe("parseGraphqlOperation", () => {
     expect(paths(op)).toEqual(["id", "name"]);
   });
 
+  it("keeps the alias-to-field map of nested aliased fields, per schema path", () => {
+    const op = parseGraphqlOperation(`{ stats { repairedCount: repairCount same: same items { label: name } other { label: title } } }`);
+    expect(op?.rootFields[0].aliases).toEqual([
+      { path: [], alias: "repairedCount", field: "repairCount" },
+      { path: ["items"], alias: "label", field: "name" },
+      { path: ["other"], alias: "label", field: "title" },
+    ]);
+  });
+
   it("inlines fragment spreads and inline fragments, reporting inherited fields at the spread", () => {
     const op = parseGraphqlOperation(
       `query {

@@ -19,6 +19,17 @@ export function resolveEndpointExpression(
   return normalizePath(stripOrigin(raw));
 }
 
+const STATIC_ASSET = /^(?:\/\.)*\/assets\/.*\.(?:json|ini|txt|csv|xml|svg|png|jpe?g|gif|ico|webp|css|js|html?|woff2?|ttf|pdf)$/i;
+
+/**
+ * A URL the frontend loads from its own bundle (`./assets/i18n/en.json`, `/assets/version.ini`), not from the backend:
+ * it sits under an `assets` directory and names a static file. A path under `assets` without a file extension
+ * (`/assets/{id}`, an asset-management REST resource) stays an API call.
+ */
+export function isStaticAssetPattern(pattern: string | null): boolean {
+  return pattern !== null && STATIC_ASSET.test(pattern);
+}
+
 /**
  * Evaluates an expression to a string only when every part of it is known statically: literals, `const`
  * variables (also imported ones), template literals, `+`, and `import.meta.env.X` / `process.env.X` looked

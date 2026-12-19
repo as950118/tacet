@@ -104,7 +104,7 @@ Frontend (Phase 1 구현):
 - `invokes` / `renders`: import를 따라 해석된 프로젝트 함수 호출과 JSX로 렌더하는 컴포넌트의 function id. `parentId`는 감싸는 함수(콜백 → 컴포넌트). ontology의 `calls`/`renders` 관계가 된다.
 - `RouteInfo.source`: `angular-router`(`RouterModule.forRoot/forChild(routes)`, `provideRouter(routes)`의 배열. `{ path, component, children }`, `loadChildren`(문자열 `'./a/a.module#AModule'`과 `() => import('./a.module').then(m => m.AModule)`)이면 그 모듈이 `forChild`로 선언한 route를 부모 경로 아래에 붙인다. 아무 route도 싣지 않는 `forChild` 배열은 root route다. component id는 클래스의 합성 id `fn:<file>:<ClassName>`) · `vue-router`(`{ path, component }` 객체의 component가 `.vue`: `() => import("./X.vue")` 또는 import한 컴포넌트. 변수에 담긴 route 배열이 `children: [...routes]`로 spread되면 다른 파일이어도 부모 경로 아래로 합친다) · `react-router`(`<Route path element>` JSX, `{ path, element | Component | lazy, children }` 객체, `React.lazy`) · `file-system`(Next.js `pages/`·`app/**/page.tsx`, Remix/React Router `app/routes/`, `package.json` 의존성으로 판단) · `config`(`tacet.config.json`의 `routes`) · `convention`(router가 하나도 없을 때 `pages/`·`views/`·`screens/` 디렉터리의 export된 컴포넌트, path = null). element 안에 감싼 컴포넌트가 있으면 가장 안쪽 프로젝트 컴포넌트를 페이지로 본다(`<RequireAuth><Dashboard/></RequireAuth>` → Dashboard).
 - `request`: 정적으로 알 수 있는 query key(URL의 `?a=`, axios `params`)와 body key(object literal). 알 수 없으면 `null` — 추측하지 않는다.
-- `path`: **응답 body 기준 경로**. `res.data.user.name`(axios)이나 `(await res.json()).user.name`(fetch) 모두 `["user","name"]`로 저장된다. 배열 원소는 `"[]"`. 따라서 Phase 5에서 DTO 필드와 바로 비교할 수 있다.
+- `path`: **응답 body 기준 경로**. `res.data.user.name`(axios)이나 `(await res.json()).user.name`(fetch) 모두 `["user","name"]`로 저장된다. 배열 원소는 `"[]"`(인덱스 타입이 number 계열인 `rows[i]`만. `item[key]`·map 조회처럼 문자열이거나 알 수 없는 인덱스는 필드를 알 수 없으므로 추적을 끝낸다). 따라서 Phase 5에서 DTO 필드와 바로 비교할 수 있다.
 - `flow`: `direct`(응답 body임이 증명됨) · `derived`(추적 불가한 함수를 거침, 예: `transform(user).name`) → Phase 5에서 DEFINITE/POSSIBLE 판정의 근거가 된다.
 
 GraphQL: GraphQL 연산은 별도 protocol의 endpoint로 모델링한다. `EndpointInfo.protocol` / `ApiCallInfo.protocol`은 `"rest" | "graphql"`
@@ -113,7 +113,7 @@ GraphQL: GraphQL 연산은 별도 protocol의 endpoint로 모델링한다. `Endp
 
 Client write: `PropertyAccessInfo.mode`는 `"read" | "write"`(없으면 `read`)이다. `write`는 frontend가 응답 객체에 직접 필드를 붙이는 코드로,
 추적 중인 응답 값(`isBody`)이 receiver인 `x.a.b = v`, `x['a'] = v`, 복합 대입(`+=` 등), `x.a++`, `delete x.a`와, 추적 중인 배열에 object literal을
-넣는 `arr.push({k: v})`·`unshift`·`splice(i, n, {k: v})`(literal key마다 `[...arr, "[]", k]`)가 해당한다. `this.rows = res.items`처럼 응답을
+넣는 `arr.push({k: v})`·`unshift`·`splice(i, n, {k: v})`(literal key마다 `[...arr, "[]", k]`), 추적 중인 응답 객체를 spread한 `{ ...item, k: v }`(literal key마다 `[...item, k]`; 다른 호출의 인자인 요청 body 리터럴은 제외)가 해당한다. `this.rows = res.items`처럼 응답을
 저장하는 대입은 receiver가 응답이 아니므로 write가 아니다. write는 `ProjectModel.writes`에만 모이고 `accessesOf`·`reads`(사용처, impact, ontology,
 변경 영향 분석)에는 들어가지 않으므로 백엔드 필드를 읽는 것으로 세지 않는다.
 
@@ -195,7 +195,8 @@ kind를 감싸는 container(`wrappers`)는 `query`(`.data`), `vueQuery`, `ref`(`
   `...Fragment`와 `... on Type`은 풀어서 담고(fragment의 field는 spread 줄에 위치), `__typename`은 제외한다. Wrapper service가 반환하는
   `this.apollo.query(...)`는 호출부마다 `<호출부 callId>#<responseKey>` API 호출이 되고 selection은 문서를 가진 호출에만 한 번 기록한다.
   문서를 읽을 수 없으면(파싱 실패, 정적으로 못 읽는 `${...}`, 없는 fragment, operation이 둘 이상) `endpointPattern: null`인 ApiCall 하나만 남긴다(추측하지 않음).
-  한계: 중첩 field의 alias는 코드가 alias로 읽어도 selection은 스키마 이름으로 기록하며, `apollo.subscribe`와 React `useQuery`는 아직 인식하지 않는다.
+  중첩 field의 alias(`repairedCount: repairCount`)는 selection을 스키마 이름으로 기록하고, 코드는 alias로 읽으므로 GraphQL ApiCall에 `fieldAliases`(부모의 스키마 경로 + alias → field)를 싣는다. contract 검사는 코드 읽기 경로를 이 맵으로 스키마 이름으로 번역한 뒤 대조한다.
+  한계: `apollo.subscribe`와 React `useQuery`는 아직 인식하지 않는다.
 - Wrapper 함수 (위 참조). `this.someService.getJobs()`처럼 DI된 service의 메서드가 `this.http.get(...)`을 반환해도 wrapper로 추론한다.
 - `tacet.config.json`의 `apiClientMap` (추론이 불가능한 client용 명시적 매핑, 추론보다 우선)
 
@@ -218,7 +219,8 @@ import와 tsconfig `paths`를 거쳐 따라간다: `SystemConfig.API_SERVER_ROOT
 **값 wrapper**: React Query/SWR 결과(`.data`), Vue Query 결과(`.data`가 ref), Vue `ref`/`computed`/`toRef`(`.value`),
 `x.value = res.data` 대입을 추적한다. `a ?? b`/`a || b`는 왼쪽을, `a && b`는 오른쪽을 값으로 본다.
 `a.metaData ?? a.meta_data`처럼 `??`/`||` 체인의 피연산자인 읽기는 `fallbackGroup`으로 묶여, 체인 중 하나라도 응답에 있으면
-나머지는 `FALLBACK_FIELD_NOT_FOUND`(info)로 보고된다.
+나머지는 `FALLBACK_FIELD_NOT_FOUND`(info)로 보고된다. 같은 수신자의 필드를 한 삼항식(중첩 포함) 안에서 읽는 `job.a ? job.a + '' : job.b + ''`도 한 그룹이다(수신자가 다르면 따로 검사하고, 그룹의 모든 읽기가 응답에 없으면 오류로 남는다). 비교식·템플릿 리터럴은 묶지 않는다: `item.type === item.mailMessage`나 `` `${job.machines}_${job.jobId}` ``의 오타를 같은 식의 멀쩡한 필드가 가려 버리기 때문이다.
+정적 파일 URL: `assets` 아래에서 `.json`/`.ini`/`.svg` 같은 정적 파일 확장자로 끝나는 URL(`./assets/language/en.json`, axios `baseURL` 없음)은 번들 안의 파일이라 extractor가 API 호출로 기록하지 않는다(확장자 없는 `/assets/{id}`는 API 호출이다).
 
 ## 5. Java API 분석 방법 (Phase 2, 구현됨)
 

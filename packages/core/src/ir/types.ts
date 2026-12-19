@@ -121,8 +121,20 @@ export interface ApiCallInfo {
   location: SourceLocation;
   arguments: string[];
   request: RequestShape;
+  /**
+   * GraphQL only: nested fields the operation selects under an alias. Code reads the response under the alias, the
+   * schema knows the field name, so a code read is translated through these before it is checked against the schema.
+   */
+  fieldAliases?: FieldAlias[];
   returnVarType: string | null;
   code: string;
+}
+
+export interface FieldAlias {
+  /** Schema field names from the response body down to the aliased field's parent ("[]" never appears). */
+  path: string[];
+  alias: string;
+  field: string;
 }
 
 /**

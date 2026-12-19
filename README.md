@@ -131,7 +131,7 @@ this.rows.forEach((r) => r.name);                                             //
 Apollo GraphQL도 인식한다. `constructor(private apollo: Apollo)`(apollo-angular)나 `ApolloClient`로 부른 `query`/`mutate`/`watchQuery().valueChanges`가
 GraphQL 호출이 되고, `gql` 문서(인라인, const, 다른 파일에서 import, `${FRAGMENT}` 포함)의 root field마다 백엔드 GraphQL SDL의 endpoint
 (`POST /graphql/query/<field>`)와 연결된다. `res.data.<field>` 읽기와 selection set의 field(`source: "graphql-selection"`)를 모두 스키마와
-대조하므로, 스키마에 없는 field를 선택하면 `FIELD_NOT_FOUND`가 나온다. 목록 field 아래 선택은 `[]` 없이도 요소의 field로 검사한다.
+대조하므로, 스키마에 없는 field를 선택하면 `FIELD_NOT_FOUND`가 나온다. 목록 field 아래 선택은 `[]` 없이도 요소의 field로 검사한다. 중첩 field의 alias(`repairedCount: repairCount`)로 읽은 코드는 스키마 이름으로 번역해 검사한다.
 문서를 정적으로 읽을 수 없으면 endpoint 없는 호출로만 남긴다.
 
 ```ts
@@ -194,7 +194,8 @@ Issues: 1 error, 0 warnings, 0 info
 검사한다. `--format json`, `--fail-on error|warning|never`(기본 error → exit 1).
 
 frontend가 응답 객체에 직접 붙인 필드(`jobs.forEach((j) => j.isChecked = true)`, `rows.push({ itemName: "etc." })`, `delete row.tmp`)는
-백엔드 응답에 없어도 오류가 아니다. 같은 경로를 읽는 코드는 `CLIENT_FIELD`(info)로만 보고되고, 쓰기 자체는 백엔드 필드를 쓴 것으로 세지 않는다.
+백엔드 응답에 없어도 오류가 아니다. 같은 경로를 읽는 코드는 `CLIENT_FIELD`(info)로만 보고되고, 쓰기 자체는 백엔드 필드를 쓴 것으로 세지 않는다. `{ ...item, isDisplay: true }`처럼 응답 객체를 복사하며 더한 필드도 같다.
+`job.a ? job.a : job.b`처럼 한 삼항식 안에서 같은 객체의 형제 필드를 읽는 방어 코드는 하나라도 응답에 맞으면 나머지를 info로 내리고, `item[key]` 같은 동적 키 접근과 `./assets/*.json` 같은 번들 안의 정적 파일 요청은 검사하지 않는다.
 
 ### 4. Impact — 바꾸면 어디까지 영향이 가나 (실제 변경 없이)
 

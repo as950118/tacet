@@ -35,7 +35,8 @@ import {
 } from "./analyzer.js";
 import type { GraphqlTarget } from "./apollo.js";
 import { extractRoutes } from "./routes.js";
-import { arrayInsertions, isWriteTarget, writeThrough } from "./writes.js";
+import { isStaticAssetPattern } from "./endpoint.js";
+import { arrayInsertions, isWriteTarget, spreadWrites, writeThrough } from "./writes.js";
 import {
   VUE_RENDER,
   vueComponentFunctionId,
@@ -255,6 +256,7 @@ function extractFrom(root: string, files: SourceFile[], config: TacetConfig): Fr
         method: "POST",
         endpointPattern: `/graphql/${operation.opType}/${field.fieldName}`,
         request: { queryKeys: field.args, bodyKeys: [] },
+        ...(field.aliases.length ? { fieldAliases: field.aliases } : {}),
       });
       if (!sf || !start || !lines) continue;
       for (const selection of field.selections) {
@@ -303,7 +305,8 @@ function extractFrom(root: string, files: SourceFile[], config: TacetConfig): Fr
           if (callee) addTo(invokesByFunction, owner, idOf("fn", callee));
         }
         const target = analyzer.classifyCall(node);
-        if (target) {
+        // The bundle's own files are not backend endpoints (an axios `baseURL` means the request leaves the bundle).
+        if (target && !(target.baseUrl === null && isStaticAssetPattern(target.endpoint.pattern))) {
           const info: ApiCallInfo = {
             id: callIdOf(node),
             endpointPattern: target.endpoint.pattern,
@@ -326,6 +329,12 @@ function extractFrom(root: string, files: SourceFile[], config: TacetConfig): Fr
 
       if (Node.isCallExpression(node)) {
         for (const w of arrayInsertions(node, (e) => analyzer.evaluate(e))) {
+          recordAccess(w.node, w.value, w.object, w.code, "write");
+        }
+      }
+
+      if (Node.isObjectLiteralExpression(node)) {
+        for (const w of spreadWrites(node, (e) => analyzer.evaluate(e))) {
           recordAccess(w.node, w.value, w.object, w.code, "write");
         }
       }
@@ -609,8 +618,14 @@ function parseDotenv(text: string): Record<string, string> {
 }
 
 /**
- * The outermost `??` / `||` chain a read is an operand of, looking through parentheses, casts and one
- * wrapping call (`num(a.memoryGb) ?? num(a.memory_gb)`).
+ * Reads that are alternatives of one another share a group, and the contract check downgrades a group in which one
+ * member matches the response (the others are fallbacks for another response shape):
+ * - the outermost `??` / `||` chain a read is an operand of, looking through parentheses, casts and one wrapping call
+ *   (`num(a.memoryGb) ?? num(a.memory_gb)`);
+ * - otherwise the outermost conditional (`?:`, nested ones included) the read is a part of, restricted to reads of the
+ *   same receiver: `job.a ? job.a + '' : job.b + ''`. Reads of other receivers in the same conditional are not
+ *   alternatives of it, so they are checked on their own. A comparison or a template literal does not group:
+ *   `item.type === item.mailMessage` has no spare spelling of either side, and grouping it would excuse a typo.
  */
 function fallbackGroupOf(
   node: Node,
@@ -618,6 +633,7 @@ function fallbackGroupOf(
 ): { fallbackGroup: string } | Record<string, never> {
   let current = node;
   let chain: Node | null = null;
+  let conditional: Node | null = null;
   let crossedCall = false;
   for (;;) {
     const parent = current.getParent();
@@ -639,11 +655,34 @@ function fallbackGroupOf(
       chain = parent;
       crossedCall = false;
       current = parent;
+    } else if (!chain && Node.isConditionalExpression(parent)) {
+      conditional = parent;
+      crossedCall = false;
+      current = parent;
+    } else if (!chain && isArithmeticWithLiteral(parent, current)) {
+      // `job.a + ''` is still the value of `job.a`.
+      current = parent;
     } else {
       break;
     }
   }
-  return chain ? { fallbackGroup: idOf("fallback", chain) } : {};
+  if (chain) return { fallbackGroup: idOf("fallback", chain) };
+  if (!conditional || !(Node.isPropertyAccessExpression(node) || Node.isElementAccessExpression(node))) return {};
+  return { fallbackGroup: `${idOf("fallback", conditional)}@${node.getExpression().getText()}` };
+}
+
+const ARITHMETIC_OPERATORS = new Set<SyntaxKind>([
+  SyntaxKind.PlusToken,
+  SyntaxKind.MinusToken,
+  SyntaxKind.AsteriskToken,
+  SyntaxKind.SlashToken,
+]);
+
+/** `operand` is one side of `x + ''` / `x * 1`: an arithmetic or concatenation whose other side is a literal. */
+function isArithmeticWithLiteral(parent: Node, operand: Node): boolean {
+  if (!Node.isBinaryExpression(parent) || !ARITHMETIC_OPERATORS.has(parent.getOperatorToken().getKind())) return false;
+  const other = parent.getLeft() === operand ? parent.getRight() : parent.getLeft();
+  return Node.isStringLiteral(other) || Node.isNoSubstitutionTemplateLiteral(other) || Node.isNumericLiteral(other);
 }
 
 function isSourcePath(path: string): boolean {

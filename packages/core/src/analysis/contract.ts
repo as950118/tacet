@@ -1,5 +1,5 @@
 import type { ApiCallInfo, EndpointInfo, PropertyAccessInfo } from "../ir/types.js";
-import { formatAccessPath, pathFor } from "../path.js";
+import { formatAccessPath, pathFor, translateAliases } from "../path.js";
 import type { LinkStatus } from "./link.js";
 import type { ProjectModel } from "./model.js";
 import { checkPath, describeType } from "./type-path.js";
@@ -224,12 +224,17 @@ function matchedFallbackGroups(
     const response = endpointId ? model.endpoints.get(endpointId)?.response : null;
     if (!response) continue;
     for (const access of accesses.get(call.id) ?? []) {
-      if (access.fallbackGroup && checkPath(response, access.path, model, access.source).status === "ok") {
+      if (access.fallbackGroup && checkPath(response, schemaPathOf(access, call), model, access.source).status === "ok") {
         matched.add(access.fallbackGroup);
       }
     }
   }
   return matched;
+}
+
+/** The path of an access in the schema's field names: a code read under a GraphQL alias is checked as the field it aliases. */
+function schemaPathOf(access: PropertyAccessInfo, call: ApiCallInfo): string[] {
+  return access.source === "graphql-selection" ? access.path : translateAliases(access.path, call.fieldAliases);
 }
 
 /** Fields the frontend adds to response objects (`job.isChecked = true`), per backend endpoint, wherever they are written. */
@@ -284,13 +289,14 @@ function checkAccess(
     push(derived ? "warning" : "error", "NO_RESPONSE_BODY", `Reads \`${shown}\` but ${endpoint.id} returns no body${via}`);
     return;
   }
-  const result = checkPath(endpoint.response, access.path, model, access.source);
+  const schemaPath = schemaPathOf(access, call);
+  const result = checkPath(endpoint.response, schemaPath, model, access.source);
   if (result.status === "ok") return;
   if (result.status === "unverifiable") {
     push("info", "UNVERIFIABLE_FIELD", `Cannot verify \`${shown}\`: type \`${result.typeName}\` is not known`);
     return;
   }
-  const segment = access.path[result.at];
+  const segment = schemaPath[result.at];
   if (access.fallbackGroup && matchedFallbacks.has(access.fallbackGroup)) {
     push("info", "FALLBACK_FIELD_NOT_FOUND",
       `\`${shown}\` does not exist in ${endpoint.id}, but another alternative of this fallback chain does`);

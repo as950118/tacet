@@ -133,6 +133,12 @@ export function isFunctionLike(node: Node): node is FunctionLike {
   );
 }
 
+/** A number, a number literal or an enum member; a union only when every member is. `any` is not: it may be a key. */
+function isNumberLike(type: import("ts-morph").Type): boolean {
+  const members = type.isUnion() ? type.getUnionTypes() : [type];
+  return members.every((t) => (t.getFlags() & ts.TypeFlags.NumberLike) !== 0);
+}
+
 export function nodeLocation(node: Node): { line: number; column: number } {
   return node.getSourceFile().getLineAndColumnAtPos(node.getStart());
 }
@@ -217,12 +223,14 @@ export class DataFlowAnalyzer {
       return Node.isThisExpression(unwrap(base)) || isTemplateContext(base) ? this.readClassProperty(e) : null;
     }
     if (Node.isElementAccessExpression(e)) {
+      const base = this.evaluate(e.getExpression());
+      if (!base) return null;
       const arg = e.getArgumentExpression();
-      const segment =
-        arg && (Node.isStringLiteral(arg) || Node.isNoSubstitutionTemplateLiteral(arg))
-          ? arg.getLiteralValue()
-          : "[]";
-      return step(this.evaluate(e.getExpression()), segment);
+      if (arg && (Node.isStringLiteral(arg) || Node.isNoSubstitutionTemplateLiteral(arg))) {
+        return step(base, arg.getLiteralValue());
+      }
+      // `rows[i]` is an element; `row[key]` or a map lookup names a field Tacet cannot know, so tracking ends.
+      return arg && isNumberLike(arg.getType()) ? step(base, "[]") : null;
     }
     if (Node.isCallExpression(e)) return this.evaluateCall(e);
     if (Node.isConditionalExpression(e)) {

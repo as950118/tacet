@@ -15,6 +15,14 @@ export interface GraphqlSelection {
   column: number;
 }
 
+/** A nested field selected under an alias (`repairedCount: repairCount`): code reads it as `alias`, the schema calls it `field`. */
+export interface GraphqlAlias {
+  /** Schema field names from the root field's body down to the aliased field's parent. */
+  path: string[];
+  alias: string;
+  field: string;
+}
+
 export interface GraphqlRootField {
   /** The key the field has in `data`: its alias, or its name. */
   responseKey: string;
@@ -24,6 +32,8 @@ export interface GraphqlRootField {
   args: string[];
   /** Object and leaf fields at every depth, in document order. `__typename` is left out. */
   selections: GraphqlSelection[];
+  /** Aliases of the nested fields in `selections`; the root field's own alias is `responseKey`. */
+  aliases: GraphqlAlias[];
   line: number;
 }
 
@@ -62,13 +72,14 @@ export function parseGraphqlOperation(source: string, fragmentSources: string[] 
         fieldName: name,
         args: [],
         selections: [],
+        aliases: [],
         line: entry.anchor?.line ?? entry.field.loc!.startToken.line,
       };
       byKey.set(responseKey, root);
       for (const arg of entry.field.arguments ?? []) {
         if (!root.args.includes(arg.name.value)) root.args.push(arg.name.value);
       }
-      if (entry.field.selectionSet) reader.collect(entry.field.selectionSet, [], entry.anchor, entry.stack, root.selections);
+      if (entry.field.selectionSet) reader.collect(entry.field.selectionSet, [], entry.anchor, entry.stack, root.selections, root.aliases);
     }
     return { opType: operation.operation, rootFields: [...byKey.values()] };
   } catch {
@@ -110,16 +121,31 @@ class SelectionReader {
     return out;
   }
 
-  collect(set: SelectionSetNode, prefix: string[], anchor: Anchor | null, stack: string[], into: GraphqlSelection[]): void {
+  collect(
+    set: SelectionSetNode,
+    prefix: string[],
+    anchor: Anchor | null,
+    stack: string[],
+    into: GraphqlSelection[],
+    aliases: GraphqlAlias[],
+  ): void {
     for (const entry of this.fields(set, anchor, stack)) {
       const name = entry.field.name.value;
       if (name === "__typename") continue;
       const path = [...prefix, name];
-      if (!into.some((s) => s.path.length === path.length && s.path.every((p, i) => p === path[i]))) {
+      const alias = entry.field.alias?.value;
+      if (alias && alias !== name && !aliases.some((a) => a.alias === alias && sameSegments(a.path, prefix))) {
+        aliases.push({ path: prefix, alias, field: name });
+      }
+      if (!into.some((s) => sameSegments(s.path, path))) {
         const start = entry.field.loc!.startToken;
         into.push({ path, line: entry.anchor?.line ?? start.line, column: entry.anchor?.column ?? start.column });
       }
-      if (entry.field.selectionSet) this.collect(entry.field.selectionSet, path, entry.anchor, entry.stack, into);
+      if (entry.field.selectionSet) this.collect(entry.field.selectionSet, path, entry.anchor, entry.stack, into, aliases);
     }
   }
+}
+
+function sameSegments(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((segment, i) => segment === b[i]);
 }

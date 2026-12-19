@@ -1,3 +1,5 @@
+import type { FieldAlias } from "./ir/types.js";
+
 export const PARAM_PLACEHOLDER = "{param}";
 
 /**
@@ -31,4 +33,24 @@ export function formatAccessPath(path: string[]): string {
  */
 export function pathFor(access: { source?: "code" | "graphql-selection" }, path: string[]): string[] {
   return access.source === "graphql-selection" ? path.filter((segment) => segment !== "[]") : path;
+}
+
+/**
+ * A code read's path with GraphQL response keys replaced by the schema field names they alias
+ * (`["[]", "repairedCount"]` with `repairedCount: repairCount` -> `["[]", "repairCount"]`), so it can be checked
+ * against the schema. Aliases are looked up by the schema path above the segment, so one alias name can mean
+ * different fields under different parents. A path without aliases comes back unchanged.
+ */
+export function translateAliases(path: string[], aliases: readonly FieldAlias[] | undefined): string[] {
+  if (!aliases?.length) return path;
+  const schema: string[] = [];
+  return path.map((segment) => {
+    if (segment === "[]") return segment;
+    const hit = aliases.find(
+      (a) => a.alias === segment && a.path.length === schema.length && a.path.every((p, i) => p === schema[i]),
+    );
+    const name = hit ? hit.field : segment;
+    schema.push(name);
+    return name;
+  });
 }
