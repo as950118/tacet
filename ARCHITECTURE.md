@@ -107,6 +107,10 @@ Frontend (Phase 1 구현):
 - `path`: **응답 body 기준 경로**. `res.data.user.name`(axios)이나 `(await res.json()).user.name`(fetch) 모두 `["user","name"]`로 저장된다. 배열 원소는 `"[]"`. 따라서 Phase 5에서 DTO 필드와 바로 비교할 수 있다.
 - `flow`: `direct`(응답 body임이 증명됨) · `derived`(추적 불가한 함수를 거침, 예: `transform(user).name`) → Phase 5에서 DEFINITE/POSSIBLE 판정의 근거가 된다.
 
+GraphQL: GraphQL 연산은 별도 protocol의 endpoint로 모델링한다. `EndpointInfo.protocol` / `ApiCallInfo.protocol`은 `"rest" | "graphql"`
+(없으면 `rest`)이고, `PropertyAccessInfo.source`는 `"code" | "graphql-selection"`(없으면 `code`)이다. `selection`은 gql selection set에서 온
+읽기로, 리스트 위치를 알려주지 않으므로 경로에 `"[]"`가 없다. 세 필드는 index store의 `json` 컬럼에 객체째 저장되어 마이그레이션이 필요 없다.
+
 Backend: `EndpointInfo`, `DtoInfo`, `DtoFieldInfo`, `EnumInfo`, `ParamInfo`, 재귀 `TypeRef`(scalar/dto/enum/array/map/typeParameter/unknown).
 
 ## 4. TypeScript AST 분석 방법 (구현됨)
@@ -205,6 +209,15 @@ nested type / wildcard import / static import 규칙으로 프로젝트 타입�
   Spring Cloud Gateway 라우트(`id`, `uri`, `Path=`, `RewritePath=`, `StripPrefix=`, `PrefixPath=`, 펼친 `name`/`args` 형식,
   `.properties`의 `routes[i]`)를 `contextPaths`, `gatewayRoutes`로 넣는다. Java DSL(`RouteLocatorBuilder`) 라우트는 읽지 않는다.
 
+**GraphQL SDL (`GraphqlSchemaExtractor`, graphql-java 22.3)**
+- `src/main/resources` 아래(build/target 등 제외) `*.graphqls` / `*.graphql`을 파일별로 파싱해 type·extension을 모은다(여러 모듈·디렉터리에 나뉜 스키마와
+  `extend type Query`를 지원, 파일을 따로 파싱하므로 location이 정의된 파일을 가리킨다). 파싱 실패 파일은 warning 후 건너뛴다.
+- 루트 타입은 `schema { query: X }` 블록이 있으면 그것, 없으면 `Query`/`Mutation`/`Subscription`. 루트 필드마다 endpoint 하나:
+  `id = "POST /graphql/<query|mutation|subscription>/<field>"`, `protocol: "graphql"`, `handler = "<RootType>#<field>"`, `response` = 필드 반환 타입,
+  `requestParams` = 인자(`source: "query"`, `required` = `!` 이고 기본값 없음). 인자의 input type은 DTO로 등록된다.
+- endpoint에서 도달 가능한 type만 DTO(`graphql:<Name>`)로 수집한다. object / interface(자기 필드) / input → DTO, enum(extend 값 포함) → `EnumInfo`,
+  scalar(내장·custom) → `scalar`, `[T]` → `array`, `T!` → `nullable: false`. union은 `unknown` + warning.
+
 ## 6. API ↔ TypeScript 연결 방법 (Phase 3, 구현됨)
 
 `core/src/analysis/link.ts` — `EndpointLinker`
@@ -213,6 +226,10 @@ nested type / wildcard import / static import 규칙으로 프로젝트 타입�
 - backend `{param}`은 frontend의 어떤 segment(`/users/42` 포함)와도 맞는다. frontend 동적 segment vs backend literal은 약한 일치로, `/users/${x}`는 `/users/search`보다 `/users/{id}`를 우선한다.
 - 결과: `matched` · `method-mismatch`(path는 있으나 method가 다름, 가능한 method 목록 제공) · `not-found`(유사 endpoint 제안) · `unresolved`(URL을 정적으로 알 수 없음).
 - `linking.frontendBasePath`(axios baseURL 등) / `linking.backendBasePath`(context-path) 설정으로 prefix 차이를 맞춘다.
+- GraphQL: `protocol: "graphql"` 호출은 graphql endpoint와만, 정규화된 path(`/graphql/<op>/<field>`)가 정확히 같을 때 `matched`(`method-mismatch` 없음, 같은 operation의 유사 field를 제안).
+  `frontendBasePath` / `backendBasePath` / `pathRewrites` / gateway는 적용하지 않고, REST 호출은 graphql endpoint와 절대 맞지 않는다. gateway 라우트 판정(`usage`)은 graphql endpoint에 `null`.
+- contract 경로 검사(`type-path.ts`): `source: "graphql-selection"` 읽기는 배열 타입을 만나면 `[]` 없이도 원소로 내려간다. 코드 읽기는 기존대로 엄격하다.
+  변경 영향(`impact.ts`, `change-impact.ts`)의 경로 비교도 selection 읽기에는 `"[]"`를 무시한다(`pathFor`).
 - 링크는 저장하지 않고 조회 시 `ProjectModel`이 계산한다. frontend/backend 어느 쪽만 다시 추출해도 즉시 반영된다.
 
 ## 7. Index schema (SQLite / PostgreSQL)

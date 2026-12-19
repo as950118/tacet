@@ -142,7 +142,7 @@ final class SpringEndpointExtractor {
                 for (String httpMethod : httpMethods) {
                     result.add(new EndpointInfo(
                             httpMethod + " " + fullPath, httpMethod, fullPath, handler, List.copyOf(params), body,
-                            response, index.location(method.getName())));
+                            response, index.location(method.getName()), "rest"));
                 }
             }
         }

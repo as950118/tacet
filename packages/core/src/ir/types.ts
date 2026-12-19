@@ -96,8 +96,17 @@ export interface RequestShape {
   bodyKeys: string[] | null;
 }
 
+/**
+ * - rest:    an HTTP method + path
+ * - graphql: one root field of a GraphQL operation type, modelled as `POST /graphql/<query|mutation|subscription>/<field>`
+ *            (the server's real URL is irrelevant, so a graphql call only ever links to a graphql endpoint)
+ */
+export type ApiProtocol = "rest" | "graphql";
+
 export interface ApiCallInfo {
   id: string;
+  /** Absent means "rest". */
+  protocol?: ApiProtocol;
   /** Normalized path pattern, e.g. "/users/{param}". Null when not statically resolvable. */
   endpointPattern: string | null;
   method: HttpMethod | null;
@@ -122,9 +131,17 @@ export interface ApiCallInfo {
  */
 export type DataFlowKind = "direct" | "derived";
 
+/**
+ * - code:              a property read written in source code (strict: arrays are only crossed with "[]")
+ * - graphql-selection: a field of a GraphQL selection set, which does not say where lists are
+ */
+export type PropertyAccessSource = "code" | "graphql-selection";
+
 export interface PropertyAccessInfo {
   id: string;
   apiCallId: string;
+  /** Absent means "code". */
+  source?: PropertyAccessSource;
   /** Source text of the accessed root expression, e.g. "user". */
   object: string;
   /** Path relative to the response body, e.g. ["profile", "email"]. "[]" denotes an array element. */
@@ -208,6 +225,8 @@ export interface EnumInfo {
 export interface EndpointInfo {
   /** `${method} ${path}`, e.g. "GET /users/{id}". */
   id: string;
+  /** Absent means "rest". */
+  protocol?: ApiProtocol;
   method: HttpMethod;
   /** Path as declared in the backend, e.g. "/users/{id}". */
   path: string;

@@ -12,6 +12,8 @@ repositories {
 dependencies {
     implementation("com.github.javaparser:javaparser-core:3.27.0")
     implementation("com.google.code.gson:gson:2.14.0")
+    // 22.x runs on Java 11+; later lines raise the floor.
+    implementation("com.graphql-java:graphql-java:22.3")
 
     testImplementation(platform("org.junit:junit-bom:5.12.2"))
     testImplementation("org.junit.jupiter:junit-jupiter")

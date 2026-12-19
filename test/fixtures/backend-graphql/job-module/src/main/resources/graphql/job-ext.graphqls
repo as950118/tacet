@@ -1,0 +1,16 @@
+extend type Query {
+  jobCount(status: JobStatus): Int!
+  node(id: ID!): Node
+}
+
+extend type Job {
+  duration: Float
+}
+
+extend enum JobStatus {
+  FAILED
+}
+
+extend type Subscription {
+  jobChanged(id: ID!): Job
+}

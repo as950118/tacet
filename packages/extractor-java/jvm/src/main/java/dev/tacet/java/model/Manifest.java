@@ -27,7 +27,9 @@ public final class Manifest {
             List<ParamInfo> requestParams,
             RequestBody requestBody,
             TypeRef response,
-            SourceLocation location) {}
+            SourceLocation location,
+            /** "rest" or "graphql"; a graphql endpoint is one root field of an operation type. */
+            String protocol) {}
 
     /** A request this backend sends to another service through a declarative client (@FeignClient, @HttpExchange). */
     public record ServiceCallInfo(
