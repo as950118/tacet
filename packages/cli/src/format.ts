@@ -90,7 +90,7 @@ export function formatApiImpact(impacts: ApiImpact[], query: string): string {
         for (const f of i.fields) {
           lines.push(`    ${f.path}  (${f.reads})`);
           for (const r of i.fieldReads.filter((r) => r.path === f.path)) {
-            lines.push(`      ${r.file}:${r.line}  ${who(r.functionName, r.component)}${r.flow === "derived" ? "  [derived]" : ""}  ${r.code}`);
+            lines.push(`      ${r.file}:${r.line}  ${who(r.functionName, r.component)}${r.flow === "direct" ? "" : `  [${r.flow}]`}  ${r.code}`);
           }
         }
       }

@@ -31,7 +31,7 @@ describe("extractor precision", () => {
       .sort();
 
   describe("element access", () => {
-    it("keeps `[]` for a numeric index and ends tracking for a string key", () => {
+    it("keeps `[]` for a numeric index, and for a string key reads up to the key and no further", () => {
       const m = extract({
         "a.ts": `import axios from 'axios';
 export async function f(key: string, i: number, any: any) {
@@ -52,7 +52,19 @@ export async function f(key: string, i: number, any: any) {
       expect(reads).toContain("rows.[].label@10");
       expect(reads.filter((r) => /lookup\.\[\]/.test(r))).toEqual([]);
       expect(reads.filter((r) => /^rows\.\[\]\.\[\]/.test(r))).toEqual([]);
-      expect(reads.filter((r) => /@(6|7|8)$/.test(r))).toEqual([]);
+      expect(reads.filter((r) => /@(6|7|8)$/.test(r))).toEqual(["lookup@6", "lookup@7", "lookup@8"]);
+      expect(reads).toContain("rows.[]@9");
+    });
+
+    it("stops a chain at a string key: nothing past it is read", () => {
+      const m = extract({
+        "a.ts": `import axios from 'axios';
+export async function f(key: string) {
+  const { data } = await axios.get('/api/items');
+  return data.groups.byId[key].members[0].name;
+}`,
+      });
+      expect(summarize(m)).toEqual(["groups.byId@4"]);
     });
   });
   describe("alternative reads", () => {
@@ -99,6 +111,160 @@ export async function f(flag: boolean) {
       expect(g.get("e")).not.toBe(g.get("y"));
       for (const path of ["f", "g", "h", "i", "j", "k", "w", "x"]) expect(g.get(path), path).toBeUndefined();
       expect(g.get("p")).not.toBe(g.get("q"));
+    });
+  });
+
+  describe("ambiguous bindings", () => {
+    /** "path@line" -> flow of the read there. */
+    const flows = (files: Record<string, string>) =>
+      new Map(extract(files).propertyAccesses.filter((a) => (a.mode ?? "read") === "read").map((a) => [`${a.path.join(".")}@${a.location.line}`, a.flow]));
+
+    it("marks a parameter ambiguous when call sites pass different sources, untracked ones included (B)", () => {
+      const f = flows({
+        "a.ts": `import axios from 'axios';
+function both(item: any) { return item.name; }
+function mixed(item: any) { return item.size; }
+function one(item: any) { return item.code; }
+function held(item?: any) { return item.mark; }
+function walk(node: any): void { node.label; node.children.forEach((c: any) => walk(c)); }
+function make(): any { return { size: 1 }; }
+export async function f() {
+  const { data: a } = await axios.get('/api/a');
+  const { data: b } = await axios.get('/api/b');
+  both(a.x); both(b.y);
+  mixed(a.x); mixed(make());
+  one(a.x); one(a.x);
+  held(a.x); held(null); held();
+  walk(a.tree);
+}`,
+      });
+      expect(f.get("x.name@2")).toBe("ambiguous");
+      expect(f.get("x.size@3")).toBe("ambiguous");
+      expect(f.get("x.code@4")).toBe("direct");
+      expect(f.get("x.mark@5")).toBe("direct");
+      expect(f.get("tree.label@6")).toBe("direct");
+    });
+
+    it("marks a class property ambiguous when it is assigned from several sources (D)", () => {
+      const f = flows({
+        "a.ts": `import axios from 'axios';
+export class C {
+  rows: any = [];
+  cols: any = null;
+  async load() {
+    const { data } = await axios.get('/api/c');
+    this.rows = data.list;
+    this.cols = data.cols;
+  }
+  reset() { this.rows = this.build(); this.cols = []; }
+  build(): any { return [{ id: 1 }]; }
+  read() { return [this.rows[0].name, this.cols[0].name]; }
+}`,
+      });
+      expect(f.get("list.[].name@12")).toBe("ambiguous");
+      expect(f.get("cols.[].name@12")).toBe("direct");
+    });
+
+    it("reads an ambiguous class property as the assignment just before it in the same block", () => {
+      const f = flows({
+        "a.ts": `import axios from 'axios';
+export class C {
+  summary: any;
+  async a() {
+    const { data } = await axios.get('/api/a');
+    this.summary = data.first;
+    if (data.ok) { this.summary.left.forEach((x: any) => x.name); }
+  }
+  async b(flag: boolean) {
+    const { data } = await axios.get('/api/b');
+    this.summary = data.second;
+    if (flag) this.summary = data.third;
+    return this.summary.right;
+  }
+  async c() {
+    const { data } = await axios.get('/api/c');
+    this.summary = data.fourth;
+    this.reset();
+    return this.summary.down;
+  }
+  reset() { this.summary = null; }
+}`,
+      });
+      expect(f.get("first.left@7")).toBe("direct");
+      expect(f.get("first.left.[].name@7")).toBe("direct");
+      expect([...f].filter(([k]) => k.endsWith("right@13")).map(([, flow]) => flow)).toEqual(["ambiguous"]);
+      expect([...f].filter(([k]) => k.endsWith("down@19")).map(([, flow]) => flow)).toEqual(["ambiguous"]);
+    });
+
+    it("follows both branches of a conditional (G)", () => {
+      const f = flows({
+        "a.ts": `import axios from 'axios';
+export async function f(flag: boolean, other: () => any) {
+  const { data: a } = await axios.get('/api/a');
+  const { data: b } = await axios.get('/api/b');
+  const pick = flag ? a.spi : b.aoi;
+  const half = flag ? a.p : other();
+  const same = flag ? a.list : [];
+  return [pick.vendor, half.q, same[0].v];
+}`,
+      });
+      expect(f.get("spi.vendor@8")).toBe("ambiguous");
+      expect(f.get("p.q@8")).toBe("ambiguous");
+      expect(f.get("list.[].v@8")).toBe("direct");
+    });
+
+    it("marks reads under a response property overwritten from another call or an untracked value (H)", () => {
+      const f = flows({
+        "a.ts": `import axios from 'axios';
+export async function f(compute: () => any) {
+  const { data: a } = await axios.get('/api/a');
+  const { data: b } = await axios.get('/api/b');
+  a.groups.forEach((g: any) => { g.padList = b.pads; g.flag = true; g.items = a.items.filter(Boolean); g.extra = compute(); });
+  return [a.groups[0].padList[0].groupId, a.groups[0].count, a.groups[0].flag, a.groups[0].items[0].id, a.groups[0].extra.v];
+}`,
+      });
+      expect(f.get("groups.[].padList.[].groupId@6")).toBe("ambiguous");
+      expect(f.get("groups.[].extra.v@6")).toBe("ambiguous");
+      expect(f.get("groups.[].count@6")).toBe("direct");
+      expect(f.get("groups.[].flag@6")).toBe("direct");
+      expect(f.get("groups.[].items.[].id@6")).toBe("direct");
+    });
+
+    it("carries ambiguity to values derived from an ambiguous binding", () => {
+      const f = flows({
+        "a.ts": `import axios from 'axios';
+function show(item: any) {
+  const inner = item.child;
+  return inner.name;
+}
+export async function f() {
+  const { data: a } = await axios.get('/api/a');
+  const { data: b } = await axios.get('/api/b');
+  show(a.x); show(b.y);
+}`,
+      });
+      expect([...f].filter(([k]) => k.endsWith("child.name@4")).map(([, flow]) => flow)).toEqual(["ambiguous"]);
+    });
+
+    it("keeps the other sources when every one is tracked, and none when one is untracked", () => {
+      const m = extract({
+        "a.ts": `import axios from 'axios';
+function known(item: any) { return item.name; }
+function unknown(item: any) { return item.size; }
+export async function f(other: () => any) {
+  const { data: a } = await axios.get('/api/a');
+  const { data: b } = await axios.get('/api/b');
+  known(a.x); known(b.y);
+  unknown(a.x); unknown(other());
+}`,
+      });
+      const at = (line: number) => m.propertyAccesses.find((p) => p.location.line === line)!;
+      const paths = (line: number) => [at(line), ...(at(line).alternatives ?? [])].map((s) => s.path.join(".")).sort();
+      expect(at(2).flow).toBe("ambiguous");
+      expect(paths(2)).toEqual(["x.name", "y.name"]);
+      expect(new Set([at(2), ...at(2).alternatives!].map((s) => s.apiCallId)).size).toBe(2);
+      expect(at(3).flow).toBe("ambiguous");
+      expect(at(3).alternatives).toBeUndefined();
     });
   });
 

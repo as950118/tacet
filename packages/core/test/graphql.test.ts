@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { analyzeChangeImpact } from "../src/analysis/change-impact.js";
 import { checkContract } from "../src/analysis/contract.js";
+import { ImpactAnalyzer } from "../src/analysis/impact.js";
 import { EndpointLinker } from "../src/analysis/link.js";
 import { ProjectModel } from "../src/analysis/model.js";
 import { checkPath } from "../src/analysis/type-path.js";
@@ -136,5 +138,31 @@ describe("checkContract with GraphQL aliases", () => {
 
   it("applies an alias only under the parent it was selected in", () => {
     expect(check([["label"]])).toEqual([["FIELD_NOT_FOUND", "r0"]]);
+  });
+});
+
+describe("impact analysis with GraphQL aliases", () => {
+  const ITEM = dto("graphql:Item", { name: t.scalar("String") });
+  const stats = (fields: Record<string, ReturnType<typeof t.scalar>>) =>
+    backend([gqlEndpoint("query", "stats", t.dto("graphql:Stats"))], [dto("graphql:Stats", fields), ITEM]);
+  const fe = frontend(
+    [gqlCall("c#stats", "/graphql/query/stats", { fieldAliases: [{ path: [], alias: "repairedCount", field: "repairCount" }] })],
+    [access("read", "c#stats", ["repairedCount"])],
+  );
+
+  it("impacts a code read under an alias when the field it aliases is removed", () => {
+    const report = analyzeChangeImpact(fe, stats({ repairCount: t.scalar("Int"), total: t.scalar("Int") }), stats({ total: t.scalar("Int") }));
+    expect(report.endpoints[0].sites.map((s) => [s.confidence, s.accessId])).toEqual([["DEFINITE", "read"]]);
+  });
+
+  it("does not impact it when another field is removed", () => {
+    const report = analyzeChangeImpact(fe, stats({ repairCount: t.scalar("Int"), total: t.scalar("Int") }), stats({ repairCount: t.scalar("Int") }));
+    expect(report.endpoints[0].sites).toEqual([]);
+  });
+
+  it("finds the read as a usage of the aliased schema field", () => {
+    const model = new ProjectModel(fe, stats({ repairCount: t.scalar("Int") }));
+    const [impact] = new ImpactAnalyzer(model).impactOfField("graphql:Stats.repairCount");
+    expect(impact.usages.flatMap((u) => u.reads.map((r) => r.path))).toEqual(["repairedCount"]);
   });
 });

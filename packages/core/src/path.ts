@@ -41,6 +41,17 @@ export function pathFor(access: { source?: "code" | "graphql-selection" }, path:
  * against the schema. Aliases are looked up by the schema path above the segment, so one alias name can mean
  * different fields under different parents. A path without aliases comes back unchanged.
  */
+/**
+ * The path of a read in the schema's field names: a code read under a GraphQL alias is compared as the field it
+ * aliases. A selection already names schema fields.
+ */
+export function schemaPathOf(
+  access: { path: string[]; source?: "code" | "graphql-selection" },
+  call: { fieldAliases?: readonly FieldAlias[] } | undefined,
+): string[] {
+  return access.source === "graphql-selection" ? access.path : translateAliases(access.path, call?.fieldAliases);
+}
+
 export function translateAliases(path: string[], aliases: readonly FieldAlias[] | undefined): string[] {
   if (!aliases?.length) return path;
   const schema: string[] = [];

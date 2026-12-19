@@ -1,5 +1,5 @@
 import type { ApiCallInfo, DataFlowKind, PropertyAccessInfo } from "../ir/types.js";
-import { formatAccessPath, normalizePath, pathFor } from "../path.js";
+import { formatAccessPath, normalizePath, pathFor, schemaPathOf } from "../path.js";
 import { buildGraph, type ImpactGraph } from "./graph.js";
 import type { LinkStatus } from "./link.js";
 import type { ProjectModel } from "./model.js";
@@ -204,7 +204,7 @@ export class ImpactAnalyzer {
             const endpointCalls = this.callsByKey.get(endpoint.id) ?? [];
             const reads = endpointCalls
               .flatMap((c) => model.accessesOf(c.id))
-              .filter((a) => startsWith(a.path, pathFor(a, target)));
+              .filter((a) => startsWith(schemaPathOf(a, model.apiCalls.get(a.apiCallId)), pathFor(a, target)));
             usages.push({
               apiKey: endpoint.id,
               responsePath: formatAccessPath(target),
@@ -435,7 +435,8 @@ export class ImpactAnalyzer {
       endpoints++;
       for (const call of this.callsByKey.get(e.id) ?? []) {
         for (const a of model.accessesOf(call.id)) {
-          if (prefixes.some((p) => startsWith(a.path, pathFor(a, p)) && a.path.length > pathFor(a, p).length)) files.add(a.file);
+          const path = schemaPathOf(a, call);
+          if (prefixes.some((p) => startsWith(path, pathFor(a, p)) && path.length > pathFor(a, p).length)) files.add(a.file);
         }
       }
     }

@@ -19,6 +19,7 @@ import {
   TEMPLATE_CTX,
 } from "./angular.js";
 import { apolloCall, type GraphqlTarget } from "./apollo.js";
+import { CandidateLog, eachSource, isPlaceholder, merge, UNTRACKED, type Candidate } from "./candidates.js";
 import { VUE_DEFINE_PROPS, VUE_RENDER, VUE_UNREF } from "./vue.js";
 
 /**
@@ -55,6 +56,11 @@ export interface TrackedValue {
   path: string[];
   flow: DataFlowKind;
   wrappers?: ValueWrapper[];
+  /**
+   * With flow `ambiguous`: the other sources that reach this value, each a tracked value of the same place. Absent
+   * when one of them is a value Tacet cannot follow.
+   */
+  alternatives?: TrackedValue[];
 }
 
 /** The response body (or a part of it) itself, not wrapped in a query result or ref. */
@@ -139,6 +145,21 @@ function isNumberLike(type: import("ts-morph").Type): boolean {
   return members.every((t) => (t.getFlags() & ts.TypeFlags.NumberLike) !== 0);
 }
 
+/** An index naming a field Tacet cannot know: neither a string literal nor a number (`row[key]`, a map lookup). */
+function isDynamicKey(arg: Node): boolean {
+  return !Node.isStringLiteral(arg) && !Node.isNoSubstitutionTemplateLiteral(arg) && !isNumberLike(arg.getType());
+}
+
+/** The receiver of the innermost dynamic-key access in a member chain (`data.lookup` for `data.lookup[key].x`). */
+function dynamicKeyBase(expr: Node): Node | null {
+  let base: Node | null = null;
+  for (let e = unwrap(expr); Node.isPropertyAccessExpression(e) || Node.isElementAccessExpression(e); e = unwrap(e.getExpression())) {
+    const arg = Node.isElementAccessExpression(e) ? e.getArgumentExpression() : undefined;
+    if (arg && isDynamicKey(arg)) base = e.getExpression();
+  }
+  return base;
+}
+
 export function nodeLocation(node: Node): { line: number; column: number } {
   return node.getSourceFile().getLineAndColumnAtPos(node.getStart());
 }
@@ -159,6 +180,7 @@ export class DataFlowAnalyzer {
   private readonly wrappers = new Map<Node, WrapperInfo | null>();
   private readonly evaluatingFunctions = new Set<Node>();
   private readonly destructuredAccesses = new Map<Node, RecordedAccess>();
+  private readonly candidates = new CandidateLog();
 
   constructor(
     private readonly config: TacetConfig,
@@ -167,8 +189,17 @@ export class DataFlowAnalyzer {
     private readonly envVars: Record<string, string> = {},
   ) {}
 
-  /** Propagates tracked values through the given files. Run to a fixpoint so declaration order does not matter. */
+  /**
+   * Propagates tracked values through the given files. Run to a fixpoint so declaration order does not matter, then
+   * resolve the candidate log once: bindings more than one source reaches become `ambiguous`, and a second run to the
+   * fixpoint carries that to the values derived from them. With one source everywhere the second run is skipped.
+   */
   propagate(files: SourceFile[], maxIterations = 2): void {
+    this.runToFixpoint(files, maxIterations);
+    if (this.candidates.resolve()) this.runToFixpoint(files, maxIterations);
+  }
+
+  private runToFixpoint(files: SourceFile[], maxIterations: number): void {
     let previous = "";
     for (let i = 0; i < maxIterations; i++) {
       for (const file of files) {
@@ -204,14 +235,43 @@ export class DataFlowAnalyzer {
    */
   readClassProperty(access: import("ts-morph").PropertyAccessExpression): TrackedValue | null {
     const property = classPropertySymbol(access);
-    return property ? this.env.get(property) ?? null : null;
+    return property ? this.candidates.symbolValue(property, this.env.get(property)) : null;
+  }
+
+  /**
+   * `this.x` as the read sees it. A class property that more than one source reaches still holds one known value
+   * right after `this.x = rhs`: when an earlier statement of a block enclosing the read (in the same function) assigns
+   * it, and nothing in between may assign it again, the read sees that assignment's value.
+   */
+  private readThisProperty(access: import("ts-morph").PropertyAccessExpression): TrackedValue | null {
+    const property = classPropertySymbol(access);
+    if (!property) return null;
+    const rhs = this.candidates.isAmbiguous(property) ? precedingAssignment(access, property) : null;
+    const local = rhs ? this.evaluate(rhs) : null;
+    return local ?? this.candidates.symbolValue(property, this.env.get(property));
+  }
+
+  /**
+   * The field a member chain reads: the whole chain, or the part before the first key Tacet cannot know
+   * (`data.lookup[key].x` reads `data.lookup`, so `lookup` is still checked; nothing past the key is).
+   */
+  evaluateRead(expr: Node): { node: Node; value: TrackedValue } | null {
+    const value = this.evaluate(expr);
+    if (value) return { node: expr, value };
+    const base = dynamicKeyBase(expr);
+    const baseValue = base ? this.evaluate(base) : null;
+    return base && baseValue ? { node: base, value: baseValue } : null;
   }
 
   evaluate(expr: Node): TrackedValue | null {
+    return this.candidates.pathValue(this.evaluateExpression(expr));
+  }
+
+  private evaluateExpression(expr: Node): TrackedValue | null {
     const e = unwrap(expr);
     if (Node.isIdentifier(e)) {
       const sym = symbolOf(e);
-      return sym ? this.env.get(sym) ?? null : null;
+      return sym ? this.candidates.symbolValue(sym, this.env.get(sym)) : null;
     }
     if (Node.isPropertyAccessExpression(e)) {
       const base = e.getExpression();
@@ -220,7 +280,8 @@ export class DataFlowAnalyzer {
       const baseValue = this.evaluate(base);
       if (baseValue) return step(baseValue, e.getName());
       // Class state is read through `this`, or through the typed `__ctx` parameter of Angular template code.
-      return Node.isThisExpression(unwrap(base)) || isTemplateContext(base) ? this.readClassProperty(e) : null;
+      if (Node.isThisExpression(unwrap(base))) return this.readThisProperty(e);
+      return isTemplateContext(base) ? this.readClassProperty(e) : null;
     }
     if (Node.isElementAccessExpression(e)) {
       const base = this.evaluate(e.getExpression());
@@ -230,12 +291,10 @@ export class DataFlowAnalyzer {
         return step(base, arg.getLiteralValue());
       }
       // `rows[i]` is an element; `row[key]` or a map lookup names a field Tacet cannot know, so tracking ends.
-      return arg && isNumberLike(arg.getType()) ? step(base, "[]") : null;
+      return arg && !isDynamicKey(arg) ? step(base, "[]") : null;
     }
     if (Node.isCallExpression(e)) return this.evaluateCall(e);
-    if (Node.isConditionalExpression(e)) {
-      return this.evaluate(e.getWhenTrue()) ?? this.evaluate(e.getWhenFalse());
-    }
+    if (Node.isConditionalExpression(e)) return merge(this.candidatesOf([e.getWhenTrue(), e.getWhenFalse()]));
     if (Node.isBinaryExpression(e)) {
       const op = e.getOperatorToken().getKind();
       // `a && a.b` yields its right operand; `a ?? b` / `a || b` yield the left one unless it is missing.
@@ -263,7 +322,7 @@ export class DataFlowAnalyzer {
     ) {
       const value = this.evaluate(node.getRight());
       const sym = symbolOf(node.getLeft());
-      if (value && sym) this.env.set(sym, value);
+      if (value && sym) this.bind(sym, value, node);
     } else if (
       Node.isBinaryExpression(node) &&
       node.getOperatorToken().getKind() === SyntaxKind.EqualsToken &&
@@ -274,21 +333,23 @@ export class DataFlowAnalyzer {
       if (property) {
         // Angular: `this.rows = res.items` carries the value to every read of `this.rows`. Other receivers (`p.x = v`
         // on a shared model class) would link every instance in the app, so they bind nothing.
-        const value = this.evaluate(node.getRight());
-        if (value) this.env.set(property, value);
+        this.bindExpression(property, node.getRight(), node);
         return;
       }
+      // `group.padList = other.rows`: reads under `padList` may see the other value.
+      const receiver = this.evaluate(left.getExpression());
+      const written = isBody(receiver) ? this.evaluate(left) : null;
+      if (written) this.candidates.write(node, written, this.evaluate(node.getRight()), node.getRight());
       // Vue: `items.value = res.data` makes `items` a ref to the response.
       const target = unwrap(left.getExpression());
       const value = left.getName() === "value" && Node.isIdentifier(target) ? this.evaluate(node.getRight()) : null;
       const sym = value ? symbolOf(target) : undefined;
-      if (value && sym) this.env.set(sym, wrap(value, "ref"));
+      if (value && sym) this.bind(sym, wrap(value, "ref"), node);
     } else if (Node.isPropertyDeclaration(node)) {
       // `jobs$ = this.service.getJobs();`
       const init = node.getInitializer();
-      const value = init ? this.evaluate(init) : null;
-      const sym = value ? symbolOf(node) : undefined;
-      if (value && sym) this.env.set(sym, value);
+      const sym = init ? symbolOf(node) : undefined;
+      if (init && sym) this.bindExpression(sym, init, node);
     } else if (Node.isCallExpression(node)) {
       this.evaluate(node);
     } else if (Node.isJsxAttribute(node)) {
@@ -298,7 +359,7 @@ export class DataFlowAnalyzer {
       const value = step(this.evaluate(node.getExpression()), "[]");
       if (value && Node.isVariableDeclarationList(init)) {
         for (const decl of init.getDeclarations()) {
-          this.bindTarget(decl.getNameNode(), value, node.getExpression().getText(), decl);
+          this.bindTarget(decl.getNameNode(), value, node.getExpression().getText(), decl, node);
         }
       }
     }
@@ -323,20 +384,53 @@ export class DataFlowAnalyzer {
       return;
     }
     const value = this.evaluate(init);
-    if (value) this.bindTarget(nameNode, value, init.getText(), decl);
+    if (value) this.bindTarget(nameNode, value, init.getText(), decl, decl);
   }
 
-  /** Binds a name or destructuring pattern to a value, recording destructured field reads as accesses. */
-  private bindTarget(nameNode: Node, value: TrackedValue, objectText: string, site: Node): void {
+  /** Binds `symbol` to `value` and logs it as one of the symbol's sources, bound at `site` (null: not a new source). */
+  private bind(symbol: SymbolKey, value: TrackedValue, site: Node | null): void {
+    this.env.set(symbol, value);
+    if (site) this.candidates.bind(symbol, site, value);
+  }
+
+  /** `site` binds `symbol` to `expr`: its value, or an untracked source unless it holds no data (`this.rows = []`). */
+  private bindExpression(symbol: SymbolKey, expr: Node, site: Node): void {
+    const value = this.evaluate(expr);
+    if (value) this.bind(symbol, value, site);
+    else if (!isPlaceholder(expr)) this.candidates.bind(symbol, site, UNTRACKED);
+  }
+
+  /** `site` binds the names in `nameNode` to `expr`, which Tacet cannot follow. */
+  private bindUntracked(nameNode: Node, expr: Node, site: Node): void {
+    if (isPlaceholder(expr)) return;
+    for (const id of boundIdentifiers(nameNode)) {
+      const sym = symbolOf(id);
+      if (sym) this.candidates.bind(sym, site, UNTRACKED);
+    }
+  }
+
+  /** The sources the alternatives of an expression (`c ? a : b`) yield; one that holds no data is none. */
+  private candidatesOf(alternatives: Node[]): Candidate[] {
+    return alternatives.flatMap((alt): Candidate[] => {
+      const value = this.evaluate(alt);
+      return value ? [value] : isPlaceholder(alt) ? [] : [UNTRACKED];
+    });
+  }
+
+  /**
+   * Binds a name or destructuring pattern to a value, recording destructured field reads as accesses. `origin` is the
+   * binding site the candidate log keys the value by (a call site for a parameter); null binds without logging.
+   */
+  private bindTarget(nameNode: Node, value: TrackedValue, objectText: string, site: Node, origin: Node | null): void {
     if (Node.isIdentifier(nameNode)) {
       const sym = symbolOf(nameNode);
-      if (sym) this.env.set(sym, value);
+      if (sym) this.bind(sym, value, origin);
       return;
     }
     if (Node.isObjectBindingPattern(nameNode)) {
       for (const element of nameNode.getElements()) {
         if (element.getDotDotDotToken()) {
-          this.bindTarget(element.getNameNode(), value, objectText, site);
+          this.bindTarget(element.getNameNode(), value, objectText, site, origin);
           continue;
         }
         const key = element.getPropertyNameNode()?.getText() ?? element.getName();
@@ -350,7 +444,7 @@ export class DataFlowAnalyzer {
             value: child,
           });
         }
-        this.bindTarget(element.getNameNode(), child, objectText, site);
+        this.bindTarget(element.getNameNode(), child, objectText, site, origin);
       }
       return;
     }
@@ -359,15 +453,15 @@ export class DataFlowAnalyzer {
       if (!child) return;
       for (const element of nameNode.getElements()) {
         if (Node.isBindingElement(element)) {
-          this.bindTarget(element.getNameNode(), child, objectText, site);
+          this.bindTarget(element.getNameNode(), child, objectText, site, origin);
         }
       }
     }
   }
 
-  private bindParam(fn: FunctionLike, index: number, value: TrackedValue, objectText: string): void {
+  private bindParam(fn: FunctionLike, index: number, value: TrackedValue, objectText: string, origin: Node | null): void {
     const param = fn.getParameters()[index];
-    if (param) this.bindTarget(param.getNameNode(), value, objectText, param);
+    if (param) this.bindTarget(param.getNameNode(), value, objectText, param, origin);
   }
 
   private bindJsxProp(attr: import("ts-morph").JsxAttribute): void {
@@ -413,14 +507,15 @@ export class DataFlowAnalyzer {
       if (!Node.isPropertyAssignment(prop)) continue;
       const target = inputs.get(propertyKey(prop.getNameNode()));
       const init = prop.getInitializer();
-      const value = init ? this.evaluate(init) : null;
-      if (!target || !init || !value) continue;
-      if (Node.isSetAccessorDeclaration(target)) {
-        const param = target.getParameters()[0];
-        if (param) this.bindTarget(param.getNameNode(), value, init.getText(), param);
+      if (!target || !init) continue;
+      const param = Node.isSetAccessorDeclaration(target) ? target.getParameters()[0] : undefined;
+      if (param) {
+        const value = this.evaluate(init);
+        if (value) this.bindTarget(param.getNameNode(), value, init.getText(), param, prop);
+        else this.bindUntracked(param.getNameNode(), init, prop);
       } else {
-        const sym = symbolOf(target);
-        if (sym) this.env.set(sym, value);
+        const sym = Node.isSetAccessorDeclaration(target) ? undefined : symbolOf(target);
+        if (sym) this.bindExpression(sym, init, prop);
       }
     }
   }
@@ -443,7 +538,7 @@ export class DataFlowAnalyzer {
       const element = propsName
         .getElements()
         .find((el) => (el.getPropertyNameNode()?.getText() ?? el.getName()) === propName);
-      if (element) this.bindTarget(element.getNameNode(), value, expr.getText(), element);
+      if (element) this.bindTarget(element.getNameNode(), value, expr.getText(), element, expr);
     } else if (Node.isIdentifier(propsName)) {
       const sym = symbolOf(propsName);
       if (!sym) return;
@@ -509,7 +604,7 @@ export class DataFlowAnalyzer {
       const stateSym = sym ? this.setterToState.get(sym) : undefined;
       if (stateSym) {
         const value = args[0] ? this.evaluate(args[0]) : null;
-        if (value) this.env.set(stateSym, value);
+        if (value) this.bind(stateSym, value, call);
         return null;
       }
     }
@@ -532,18 +627,18 @@ export class DataFlowAnalyzer {
     if (receiver.wrappers?.[0] === "observable") return this.evaluateObservableMethod(receiver, method, args, callee);
     if (receiver.wrappers?.length) return null;
     if (receiver.kind === "fetchResponse" && method === "json") {
-      return { ...receiver, kind: "body", path: [] };
+      return eachSource(receiver, (r) => ({ ...r, kind: "body", path: [] }));
     }
     if (method === "then") {
       const callback = args[0];
       if (callback && isFunctionLike(callback)) {
-        this.bindParam(callback, 0, receiver, callee.getText());
+        this.bindParam(callback, 0, receiver, callee.getText(), callee);
         return this.evaluateFunctionResult(callback);
       }
       if (callback && Node.isIdentifier(callback)) {
         const sym = symbolOf(callback);
         const stateSym = sym ? this.setterToState.get(sym) : undefined;
-        if (stateSym) this.env.set(stateSym, receiver);
+        if (stateSym) this.bind(stateSym, receiver, callee);
       }
       return null;
     }
@@ -553,7 +648,7 @@ export class DataFlowAnalyzer {
     if (ELEMENT_CALLBACK_METHODS.has(method)) {
       const callback = args[0];
       if (callback && isFunctionLike(callback)) {
-        this.bindParam(callback, 0, element, callee.getText());
+        this.bindParam(callback, 0, element, callee.getText(), callee);
       }
     }
     if (SAME_ARRAY_METHODS.has(method)) return receiver;
@@ -574,7 +669,7 @@ export class DataFlowAnalyzer {
       const observer = args[0];
       const next = observer && Node.isObjectLiteralExpression(observer) ? observer.getProperty("next") : observer;
       const callback = Node.isPropertyAssignment(next) ? callbackOf(next.getInitializer()) : callbackOf(next);
-      if (callback) this.bindParam(callback, 0, unwrapObservable(stream), callee.getText());
+      if (callback) this.bindParam(callback, 0, unwrapObservable(stream), callee.getText(), callee);
     }
     return null;
   }
@@ -590,7 +685,7 @@ export class DataFlowAnalyzer {
 
     const callback = callbackOf(call.getArguments()[0]);
     if (!callback) return transition === "tap" ? stream : null;
-    this.bindParam(callback, 0, unwrapObservable(stream), call.getText());
+    this.bindParam(callback, 0, unwrapObservable(stream), call.getText(), call);
     if (transition === "tap") return stream;
     const result = this.evaluateFunctionResult(callback);
     if (transition === "map") return result ? wrap(result, "observable") : null;
@@ -600,10 +695,13 @@ export class DataFlowAnalyzer {
   /** Follows a tracked argument into a function defined in the project; falls back to a `derived` value. */
   private evaluateUserFunctionCall(call: CallExpression, args: Node[]): TrackedValue | null {
     const trackedArgs = args.map((arg) => this.evaluate(arg));
+    const fn = resolveFunctionNode(call.getExpression());
+    // A recursive call (`walk(node.children[i])`) passes on a value derived from the parameter, not a new source.
+    const site = fn && !call.getFirstAncestor((n) => n === fn) ? call : null;
+    if (fn && site) this.logUntrackedArguments(fn, site, args, trackedArgs);
     const firstTracked = trackedArgs.find(isBody);
     if (!firstTracked) return null;
 
-    const fn = resolveFunctionNode(call.getExpression());
     if (fn) {
       // Evaluate the result for this call's arguments, then restore earlier bindings: a helper called with
       // many values (`toRecord(a)`, `toRecord(b)`) or recursively (`walk(node.children[i])`) keeps the
@@ -613,14 +711,26 @@ export class DataFlowAnalyzer {
         return { sym, value: sym ? this.env.get(sym) : undefined };
       });
       trackedArgs.forEach((value, i) => {
-        if (value) this.bindParam(fn, i, value, args[i].getText());
+        if (value) this.bindParam(fn, i, value, args[i].getText(), site);
       });
       const result = this.evaluateFunctionResult(fn);
       for (const { sym, value } of previous) if (sym && value) this.env.set(sym, value);
       if (result) return result;
     }
     // Unknown transformation: assume it keeps the shape of its argument.
-    return { ...firstTracked, flow: "derived" };
+    const { alternatives: _, ...derived } = firstTracked;
+    return { ...derived, flow: "derived" };
+  }
+
+  /** Parameters this call passes a value Tacet cannot follow: each is another source of the parameter. */
+  private logUntrackedArguments(fn: FunctionLike, call: CallExpression, args: Node[], trackedArgs: (TrackedValue | null)[]): void {
+    const spreadAt = args.findIndex((a) => Node.isSpreadElement(a));
+    fn.getParameters().forEach((param, i) => {
+      if (param.isRestParameter() || (spreadAt >= 0 && i >= spreadAt) || trackedArgs[i]) return;
+      // An omitted argument is `undefined`, which holds no data, unless a default value stands in for it.
+      const arg = args[i] ?? param.getInitializer();
+      if (arg && !(args[i] === undefined && this.evaluate(arg))) this.bindUntracked(param.getNameNode(), arg, call);
+    });
   }
 
   private evaluateQueryHook(args: Node[], wrapper: "query" | "vueQuery"): TrackedValue | null {
@@ -844,7 +954,10 @@ export class DataFlowAnalyzer {
 // ---------------------------------------------------------------------------
 
 function step(value: TrackedValue | null, segment: string): TrackedValue | null {
-  if (!value) return null;
+  return value && eachSource(value, (v) => stepSource(v, segment));
+}
+
+function stepSource(value: TrackedValue, segment: string): TrackedValue | null {
   const [outer, ...rest] = value.wrappers ?? [];
   if (outer) {
     const inner = { ...value, wrappers: rest };
@@ -866,13 +979,22 @@ function step(value: TrackedValue | null, segment: string): TrackedValue | null 
   return null;
 }
 
+/** The names a binding name or pattern declares (`a`, `{ a, b: [c] }`). */
+function boundIdentifiers(nameNode: Node): Node[] {
+  if (Node.isIdentifier(nameNode)) return [nameNode];
+  if (Node.isObjectBindingPattern(nameNode) || Node.isArrayBindingPattern(nameNode)) {
+    return nameNode.getElements().flatMap((el) => (Node.isBindingElement(el) ? boundIdentifiers(el.getNameNode()) : []));
+  }
+  return [];
+}
+
 function wrap(value: TrackedValue, wrapper: ValueWrapper): TrackedValue {
-  return { ...value, wrappers: [wrapper, ...(value.wrappers ?? [])] };
+  return eachSource(value, (v) => ({ ...v, wrappers: [wrapper, ...(v.wrappers ?? [])] }))!;
 }
 
 /** The value an Observable emits. */
 function unwrapObservable(value: TrackedValue): TrackedValue {
-  return { ...value, wrappers: (value.wrappers ?? []).slice(1) };
+  return eachSource(value, (v) => ({ ...v, wrappers: (v.wrappers ?? []).slice(1) }))!;
 }
 
 /** The `__ctx` parameter of generated template code: the component instance the template reads. */
@@ -890,6 +1012,44 @@ function callbackOf(node: Node | undefined): FunctionLike | null {
   return isFunctionLike(node) ? node : resolveFunctionNode(node);
 }
 
+/**
+ * The right side of the `this.x = rhs` statement that last assigns `property` before `access` runs, in a block
+ * enclosing the access within its function; null when a statement in between may assign it too (directly, inside a
+ * nested branch or callback, or in a method of `this` it calls), or when there is no such statement.
+ */
+function precedingAssignment(access: Node, property: SymbolKey): Node | null {
+  const fn = access.getFirstAncestor(isFunctionLike);
+  let child: Node = access;
+  for (let parent = access.getParent(); parent && parent !== fn; child = parent, parent = parent.getParent()) {
+    if (!Node.isBlock(parent) && !Node.isCaseClause(parent) && !Node.isDefaultClause(parent)) continue;
+    const statements: Node[] = parent.getStatements();
+    for (let i = statements.indexOf(child) - 1; i >= 0; i--) {
+      const statement = statements[i];
+      const expr = Node.isExpressionStatement(statement) ? statement.getExpression() : undefined;
+      if (expr && isAssignmentTo(expr, property)) return (expr as import("ts-morph").BinaryExpression).getRight();
+      if (mayAssign(statement, property)) return null;
+    }
+  }
+  return null;
+}
+
+function isAssignmentTo(node: Node, property: SymbolKey): boolean {
+  if (!Node.isBinaryExpression(node) || node.getOperatorToken().getKind() !== SyntaxKind.EqualsToken) return false;
+  const left = unwrap(node.getLeft());
+  return Node.isPropertyAccessExpression(left) && Node.isThisExpression(unwrap(left.getExpression())) && classPropertySymbol(left) === property;
+}
+
+function mayAssign(statement: Node, property: SymbolKey, depth = 0): boolean {
+  return statement.getDescendants().some((node) => {
+    if (isAssignmentTo(node, property)) return true;
+    if (depth > 0 || !Node.isCallExpression(node)) return false;
+    const callee = unwrap(node.getExpression());
+    if (!Node.isPropertyAccessExpression(callee) || !Node.isThisExpression(unwrap(callee.getExpression()))) return false;
+    const method = resolveFunctionNode(callee);
+    return !!method && mayAssign(method, property, depth + 1);
+  });
+}
+
 /** Symbol of the class property (declared field or constructor parameter property) a member access names. */
 function classPropertySymbol(access: import("ts-morph").PropertyAccessExpression): SymbolKey | undefined {
   const decl = access.getNameNode().getSymbol()?.getDeclarations()[0];
@@ -900,7 +1060,7 @@ function classPropertySymbol(access: import("ts-morph").PropertyAccessExpression
 }
 
 function unwrapRef(value: TrackedValue): TrackedValue {
-  return value.wrappers?.[0] === "ref" ? { ...value, wrappers: value.wrappers.slice(1) } : value;
+  return value.wrappers?.[0] === "ref" ? eachSource(value, (v) => ({ ...v, wrappers: (v.wrappers ?? []).slice(1) }))! : value;
 }
 
 /** Module an identifier is imported from (`import { useQuery } from "@tanstack/vue-query"`), if any. */

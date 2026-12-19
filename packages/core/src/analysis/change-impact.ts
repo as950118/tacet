@@ -1,6 +1,7 @@
 import type { TacetConfig } from "../config.js";
 import type { ApiCallInfo, BackendManifest, FrontendManifest, PropertyAccessInfo } from "../ir/types.js";
-import { formatAccessPath, pathFor } from "../path.js";
+import { formatAccessPath, pathFor, schemaPathOf } from "../path.js";
+import { FLOW_NOTE } from "./contract.js";
 import { diffBackends, type ApiChange, type EndpointDiff } from "./diff.js";
 import { ProjectModel } from "./model.js";
 
@@ -115,8 +116,8 @@ function impactsOf(
     accessId: null,
   });
   const readSite = (access: PropertyAccessInfo, confidence: Confidence, reason: string): ImpactSite => ({
-    confidence: access.flow === "derived" && confidence !== "POSSIBLE" ? "POSSIBLE" : confidence,
-    reason: access.flow === "derived" ? `${reason} (value passed through a function Tacet could not follow)` : reason,
+    confidence: access.flow !== "direct" ? "POSSIBLE" : confidence,
+    reason: `${reason}${FLOW_NOTE[access.flow]}`,
     file: access.file,
     line: access.location.line,
     column: access.location.column,
@@ -126,6 +127,8 @@ function impactsOf(
     apiCallId: access.apiCallId,
     accessId: access.id,
   });
+  /** Reads are compared in schema field names: `x.repairedCount` selected as `repairedCount: repairCount` reads `repairCount`. */
+  const schemaPath = (read: PropertyAccessInfo) => schemaPathOf(read, model.apiCalls.get(read.apiCallId));
   const through = (call: ApiCallInfo) => (call.wrapperFunctionId ? model.functionName(call.wrapperFunctionId) : null);
 
   switch (change.kind) {
@@ -141,35 +144,35 @@ function impactsOf(
       return reads.map((r) => readSite(r, "DEFINITE", `Reads \`${formatAccessPath(r.path)}\` but the response body was removed`));
     case "field-removed":
       return reads
-        .filter((r) => startsWith(r.path, pathFor(r, change.path)))
+        .filter((r) => startsWith(schemaPath(r), pathFor(r, change.path)))
         .map((r) => readSite(r, "DEFINITE", `Reads \`${formatAccessPath(r.path)}\`; \`${at}\` was removed from the response`));
     case "field-type-changed":
       if (change.where !== "response") return requestSites(change, calls, callSite, "LIKELY");
       return reads
-        .filter((r) => startsWith(r.path, pathFor(r, change.path)))
+        .filter((r) => startsWith(schemaPath(r), pathFor(r, change.path)))
         .map((r) => readSite(r, "LIKELY", `Reads \`${formatAccessPath(r.path)}\`; \`${at}\` changed ${change.before} → ${change.after}`));
     case "shape-changed":
       if (change.where !== "response") return requestSites(change, calls, callSite, "LIKELY");
       return reads
-        .filter((r) => startsWith(r.path, pathFor(r, change.path)))
+        .filter((r) => startsWith(schemaPath(r), pathFor(r, change.path)))
         .map((r) =>
-          r.path.length > pathFor(r, change.path).length
+          schemaPath(r).length > pathFor(r, change.path).length
             ? readSite(r, "DEFINITE", `Reads \`${formatAccessPath(r.path)}\`; \`${at || "body"}\` changed ${change.before} → ${change.after}`)
             : readSite(r, "LIKELY", `Uses \`${at}\`, which changed ${change.before} → ${change.after}`),
         );
     case "field-nullable-changed":
       if (change.where !== "response") return requestSites(change, calls, callSite, "DEFINITE");
       return reads
-        .filter((r) => startsWith(r.path, pathFor(r, change.path)))
+        .filter((r) => startsWith(schemaPath(r), pathFor(r, change.path)))
         .map((r) =>
-          r.path.length > pathFor(r, change.path).length
+          schemaPath(r).length > pathFor(r, change.path).length
             ? readSite(r, "LIKELY", `Reads \`${formatAccessPath(r.path)}\` through \`${at}\`, which may now be null`)
             : readSite(r, "POSSIBLE", `Uses \`${at}\`, which may now be null`),
         );
     case "enum-value-removed":
       if (change.where !== "response") return calls.map((c) => callSite(c, "POSSIBLE", `May send removed value "${change.before}"`));
       return reads
-        .filter((r) => r.path.length === pathFor(r, change.path).length && startsWith(r.path, pathFor(r, change.path)))
+        .filter((r) => schemaPath(r).length === pathFor(r, change.path).length && startsWith(schemaPath(r), pathFor(r, change.path)))
         .map((r) => readSite(r, "POSSIBLE", `Reads \`${at}\`; value "${change.before}" no longer exists`));
     case "param-added":
     case "param-required-changed":
