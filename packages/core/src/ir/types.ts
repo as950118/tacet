@@ -167,7 +167,7 @@ export interface PropertyAccessInfo {
   flow: DataFlowKind;
   /**
    * Absent means "read". "write" is the frontend adding or changing a field of a response object itself
-   * (`job.isChecked = true`, `list.push({ itemName: "etc." })`, `delete job.tmp`). Such a field is client-side state,
+   * (`job.isChecked = true`, `list.push({ itemName: "etc." })`). Such a field is client-side state,
    * not part of the response: a write never reads a backend field and never produces an issue, it only explains
    * a read of the same path that the response does not have.
    */
@@ -187,6 +187,11 @@ export interface PropertyAccessInfo {
    * this one). Absent when one of them is a value Tacet cannot follow. A read none of the sources has is an error.
    */
   alternatives?: AccessSource[];
+  /**
+   * Positions in `path` of "[]" segments read through an index whose type says nothing (`row[i]` with `i: any`, or in
+   * JavaScript). On an array it is an element; on an object or a map it is a key lookup Tacet cannot follow.
+   */
+  untypedIndexes?: number[];
 }
 
 export interface AccessSource {

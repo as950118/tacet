@@ -37,7 +37,7 @@ import {
 import type { GraphqlTarget } from "./apollo.js";
 import { extractRoutes } from "./routes.js";
 import { isStaticAssetPattern } from "./endpoint.js";
-import { arrayInsertions, isWriteTarget, spreadWrites, writeThrough } from "./writes.js";
+import { arrayInsertions, assignmentTo, spreadWrites } from "./writes.js";
 import {
   VUE_RENDER,
   vueComponentFunctionId,
@@ -57,8 +57,8 @@ export function isVueSourceFile(sf: SourceFile): boolean {
 /** In-memory TypeScript files generated from Angular component templates (see angular-template.ts). */
 const angularTemplates = new WeakMap<SourceFile, AngularTemplateSource>();
 
-function addAngularFiles(project: Project): SourceFile[] {
-  return addAngularTemplates(project, (file, template) => angularTemplates.set(file, template));
+function addAngularFiles(project: Project, root: string): SourceFile[] {
+  return addAngularTemplates(project, root, (file, template) => angularTemplates.set(file, template));
 }
 
 const MAX_CODE_LENGTH = 200;
@@ -101,7 +101,7 @@ export class TypeScriptProject {
   static load(rootDir: string, config: TacetConfig = {}): TypeScriptProject {
     const root = resolve(rootDir);
     const loaded = new TypeScriptProject(root, loadProject(root), config);
-    loaded.angularFiles = addAngularFiles(loaded.project);
+    loaded.angularFiles = addAngularFiles(loaded.project, root);
     return loaded;
   }
 
@@ -131,7 +131,7 @@ export class TypeScriptProject {
     }
     if (templatesChanged) {
       for (const file of this.angularFiles) this.project.removeSourceFile(file);
-      this.angularFiles = addAngularFiles(this.project);
+      this.angularFiles = addAngularFiles(this.project, this.root);
     }
   }
 
@@ -228,6 +228,7 @@ function extractFrom(root: string, files: SourceFile[], config: TacetConfig): Fr
       code: truncate(code),
       ...fallbackGroupOf(node, idOf),
       ...(!mode ? alternativesOf(value) : {}),
+      ...(!mode && value.untypedIndexes?.length ? { untypedIndexes: value.untypedIndexes } : {}),
     });
   };
 
@@ -341,13 +342,13 @@ function extractFrom(root: string, files: SourceFile[], config: TacetConfig): Fr
         }
       }
 
-      const write =
-        isOutermostMemberAccess(node) && isWriteTarget(node)
-          ? writeThrough(node as PropertyAccessExpression | ElementAccessExpression, (e) => analyzer.evaluate(e))
-          : null;
-      if (write) {
+      const assigned = isOutermostMemberAccess(node) && isAssignedTo(node);
+      const write = assigned
+        ? assignmentTo(node as PropertyAccessExpression | ElementAccessExpression, (e) => analyzer.evaluate(e))
+        : null;
+      if (write && write !== "read") {
         recordAccess(write.node, write.value, write.object, write.code, "write");
-      } else if (isOutermostMemberAccess(node) && !isAssignedTo(node)) {
+      } else if (isOutermostMemberAccess(node) && (!assigned || write === "read")) {
         // For `user.name.toUpperCase()` the accessed field is `user.name`, not `toUpperCase`.
         const parent = node.getParent();
         const target =
@@ -626,10 +627,11 @@ function parseDotenv(text: string): Record<string, string> {
  * member matches the response (the others are fallbacks for another response shape):
  * - the outermost `??` / `||` chain a read is an operand of, looking through parentheses, casts and one wrapping call
  *   (`num(a.memoryGb) ?? num(a.memory_gb)`);
- * - otherwise the outermost conditional (`?:`, nested ones included) the read is a part of, restricted to reads of the
- *   same receiver: `job.a ? job.a + '' : job.b + ''`. Reads of other receivers in the same conditional are not
- *   alternatives of it, so they are checked on their own. A comparison or a template literal does not group:
- *   `item.type === item.mailMessage` has no spare spelling of either side, and grouping it would excuse a typo.
+ * - otherwise the outermost fallback conditional the read is a branch of: one whose condition tests the field one of
+ *   its branches reads (`job.a ? job.a : job.b`, `job.a != null ? job.a + '' : job.b + ''`, nested ones included),
+ *   restricted to reads of the same receiver. Any other conditional picks between two different values, not two
+ *   spellings of one (`job.done ? job.finishedAt : job.startedAt`, `job.isActive ? job.name : '-'`), so its reads are
+ *   checked on their own. A comparison or a template literal does not group either: grouping would excuse a typo.
  */
 function fallbackGroupOf(
   node: Node,
@@ -659,7 +661,7 @@ function fallbackGroupOf(
       chain = parent;
       crossedCall = false;
       current = parent;
-    } else if (!chain && Node.isConditionalExpression(parent)) {
+    } else if (!chain && Node.isConditionalExpression(parent) && isFallbackConditional(parent)) {
       conditional = parent;
       crossedCall = false;
       current = parent;
@@ -673,6 +675,53 @@ function fallbackGroupOf(
   if (chain) return { fallbackGroup: idOf("fallback", chain) };
   if (!conditional || !(Node.isPropertyAccessExpression(node) || Node.isElementAccessExpression(node))) return {};
   return { fallbackGroup: `${idOf("fallback", conditional)}@${node.getExpression().getText()}` };
+}
+
+/** `a.x ? a.x : a.y`: the condition tests the field one branch reads, so the branches are two spellings of one value. */
+function isFallbackConditional(conditional: import("ts-morph").ConditionalExpression): boolean {
+  const tested = testedField(conditional.getCondition());
+  return (
+    tested !== null &&
+    [conditional.getWhenTrue(), conditional.getWhenFalse()].some((branch) => branchField(branch)?.getText() === tested.getText())
+  );
+}
+
+/** The member a condition tests for presence: `a.x`, `!a.x`, `a.x != null`, `a.x !== undefined`. */
+function testedField(condition: Node): Node | null {
+  const e = unwrapExpression(condition);
+  if (Node.isPrefixUnaryExpression(e) && e.getOperatorToken() === SyntaxKind.ExclamationToken) return testedField(e.getOperand());
+  if (Node.isBinaryExpression(e) && NULL_CHECKS.has(e.getOperatorToken().getKind())) {
+    const [left, right] = [e.getLeft(), e.getRight()];
+    if (isNullish(right)) return testedField(left);
+    if (isNullish(left)) return testedField(right);
+    return null;
+  }
+  return Node.isPropertyAccessExpression(e) || Node.isElementAccessExpression(e) ? e : null;
+}
+
+/** The member a branch yields: `a.x`, `a.x + ''`. */
+function branchField(branch: Node): Node | null {
+  let e = unwrapExpression(branch);
+  if (Node.isBinaryExpression(e) && isArithmeticWithLiteral(e, e.getLeft())) e = unwrapExpression(e.getLeft());
+  return Node.isPropertyAccessExpression(e) || Node.isElementAccessExpression(e) ? e : null;
+}
+
+const NULL_CHECKS = new Set<SyntaxKind>([
+  SyntaxKind.EqualsEqualsToken,
+  SyntaxKind.ExclamationEqualsToken,
+  SyntaxKind.EqualsEqualsEqualsToken,
+  SyntaxKind.ExclamationEqualsEqualsToken,
+]);
+
+function isNullish(node: Node): boolean {
+  const e = unwrapExpression(node);
+  return Node.isNullLiteral(e) || (Node.isIdentifier(e) && e.getText() === "undefined");
+}
+
+function unwrapExpression(node: Node): Node {
+  let e = node;
+  while (Node.isParenthesizedExpression(e) || Node.isAsExpression(e) || Node.isNonNullExpression(e)) e = e.getExpression();
+  return e;
 }
 
 /** The other sources of an ambiguous read, when each is a response body Tacet can check. */

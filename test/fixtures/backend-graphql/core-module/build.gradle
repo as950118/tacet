@@ -1,0 +1,4 @@
+// Marks this fixture as a GraphQL server: the extractor reads the schema only with a GraphQL server library.
+dependencies {
+    implementation 'com.graphql-java-kickstart:graphql-spring-boot-starter:15.1.0'
+}

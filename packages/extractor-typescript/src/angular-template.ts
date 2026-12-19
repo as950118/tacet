@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { dirname, posix, resolve } from "node:path";
+import { dirname, isAbsolute, posix, relative, resolve } from "node:path";
 import {
   parseTemplate,
   ASTWithSource,
@@ -80,8 +80,15 @@ interface ComponentRef {
   file: string;
 }
 
-/** Adds one generated file per component template to the project. Returns the files it created. */
-export function addAngularTemplates(project: Project, register: (file: SourceFile, template: AngularTemplateSource) => void): SourceFile[] {
+/**
+ * Adds one generated file per component template to the project. Returns the files it created. A `templateUrl` that
+ * leads outside `root` is not read.
+ */
+export function addAngularTemplates(
+  project: Project,
+  root: string,
+  register: (file: SourceFile, template: AngularTemplateSource) => void,
+): SourceFile[] {
   const components = angularComponents(project);
   const selectors = new Map<string, ComponentRef>();
   for (const c of components) for (const tag of c.tags) if (!selectors.has(tag)) selectors.set(tag, c.ref);
@@ -90,7 +97,7 @@ export function addAngularTemplates(project: Project, register: (file: SourceFil
   // the program, so interleaving the two rebuilt the whole program once per component.
   const generated: { virtualPath: string; text: string; template: AngularTemplateSource }[] = [];
   for (const c of components) {
-    const template = loadTemplate(c);
+    const template = loadTemplate(c, root);
     if (!template) continue;
     const virtualPath = template.separateFile ? template.path + TEMPLATE_SUFFIX : c.ref.file + TEMPLATE_SUFFIX;
     let text: string;
@@ -150,11 +157,13 @@ interface LoadedTemplate {
   position(offset: number): { line: number; column: number };
 }
 
-function loadTemplate(component: FoundComponent): LoadedTemplate | null {
+function loadTemplate(component: FoundComponent, root: string): LoadedTemplate | null {
   const metadata = decoratorMetadata(component.cls, "Component");
   const url = stringProperty(metadata, "templateUrl") ?? requiredPath(metadata);
   if (url) {
     const path = resolve(dirname(component.ref.file), url).replace(/\\/g, "/");
+    const inRoot = relative(root, path);
+    if (inRoot.startsWith("..") || isAbsolute(inRoot)) return null;
     let source: string;
     try {
       source = readFileSync(path, "utf8");

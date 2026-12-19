@@ -162,6 +162,7 @@ Endpoint(method, path, handler, path/query/header 파라미터, request body, re
 backend를 빌드하지 않고 소스만 읽는다. 서비스 간 호출(`@FeignClient`, `@HttpExchange` client), Spring Cloud Gateway
 라우트(`spring.cloud.gateway.routes`), `server.servlet.context-path`도 함께 읽는다(아래 4-3).
 
+GraphQL 서버(build 파일의 graphql-java·Spring for GraphQL·DGS 의존성, 또는 resolver 클래스)인 백엔드는
 `src/main/resources`의 GraphQL SDL(`*.graphqls`, `*.graphql`)도 읽는다. 루트 필드 하나가 endpoint 하나
 (`POST /graphql/query|mutation|subscription/<field>`, `protocol: "graphql"`)이고, 인자는 query param, 도달 가능한 타입은
 `graphql:<Type>` DTO/enum이 된다. `extend type`, `schema { query: X }`, interface를 지원하고 union은 `unknown`(경고)으로 둔다.
@@ -193,9 +194,9 @@ Issues: 1 error, 0 warnings, 0 info
 없는 endpoint, method 불일치, 없는 필드(오타 제안), 배열/객체 혼동, body 없는 응답 읽기, request body/query key 불일치를
 검사한다. `--format json`, `--fail-on error|warning|never`(기본 error → exit 1).
 
-frontend가 응답 객체에 직접 붙인 필드(`jobs.forEach((j) => j.isChecked = true)`, `rows.push({ itemName: "etc." })`, `delete row.tmp`)는
-백엔드 응답에 없어도 오류가 아니다. 같은 경로를 읽는 코드는 `CLIENT_FIELD`(info)로만 보고되고, 쓰기 자체는 백엔드 필드를 쓴 것으로 세지 않는다. `{ ...item, isDisplay: true }`처럼 응답 객체를 복사하며 더한 필드도 같다.
-`job.a ? job.a : job.b`처럼 한 삼항식 안에서 같은 객체의 형제 필드를 읽는 방어 코드는 하나라도 응답에 맞으면 나머지를 info로 내리고, `item[key]` 같은 동적 키 접근과 `./assets/*.json` 같은 번들 안의 정적 파일 요청은 검사하지 않는다.
+frontend가 응답 객체에 직접 붙인 필드(`jobs.forEach((j) => j.isChecked = true)`, `rows.push({ itemName: "etc." })`)는
+백엔드 응답에 없어도 오류가 아니다. 같은 경로를 읽는 코드는 `CLIENT_FIELD`(info)로만 보고되고, 쓰기 자체는 백엔드 필드를 쓴 것으로 세지 않는다. `rows = rows.map((r) => ({ ...r, isDisplay: true }))`처럼 복사본을 응답 자리에 다시 저장하며 더한 필드도 같다. `job.count++`, `job.at = format(job.at)`처럼 원래 값을 읽는 쓰기와 `const next = { ...job, name }` 같은 새 객체는 필드를 붙인 것으로 보지 않는다.
+`job.a ? job.a : job.b`처럼 조건이 검사한 필드가 없을 때 같은 객체의 다른 필드로 대신하는 방어 코드는 하나라도 응답에 맞으면 나머지를 info로 내리고, `item[key]` 같은 동적 키 접근과 `./assets/*.json` 같은 번들 안의 정적 파일 요청은 검사하지 않는다.
 
 ### 4. Impact — 바꾸면 어디까지 영향이 가나 (실제 변경 없이)
 

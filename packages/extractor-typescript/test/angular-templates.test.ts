@@ -407,4 +407,21 @@ export class AComponent {
       expect(fields()).toEqual([]);
     });
   });
+  describe("templateUrl", () => {
+    it("does not read a template outside the project root", () => {
+      const outside = mkdtempSync(join(dir, "outside-"));
+      writeFileSync(join(outside, "x.html"), "<p>{{ jobs.data.items }}</p>");
+      const m = extract({
+        "src/a.component.ts": `import { Component } from '@angular/core';
+import { HttpClient } from '@angular/common/http';
+@Component({ selector: 'app-a', templateUrl: '${"../".repeat(2)}${outside.split(/[\\/]/).pop()}/x.html' })
+export class AComponent {
+  jobs: any;
+  constructor(private http: HttpClient) { this.http.get('/api/jobs').subscribe((r) => (this.jobs = r)); }
+}`,
+      });
+      expect(m.files.map((f) => f.path).filter((p) => p.startsWith(".."))).toEqual([]);
+      expect(m.propertyAccesses.filter((a) => a.file.startsWith(".."))).toEqual([]);
+    });
+  });
 });

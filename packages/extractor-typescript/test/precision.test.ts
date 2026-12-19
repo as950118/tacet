@@ -31,7 +31,7 @@ describe("extractor precision", () => {
       .sort();
 
   describe("element access", () => {
-    it("keeps `[]` for a numeric index, and for a string key reads up to the key and no further", () => {
+    it("keeps `[]` for a numeric or `any` index, and for a string key reads up to the key and no further", () => {
       const m = extract({
         "a.ts": `import axios from 'axios';
 export async function f(key: string, i: number, any: any) {
@@ -50,9 +50,8 @@ export async function f(key: string, i: number, any: any) {
       expect(reads).toContain("items.[].name@4");
       expect(reads).toContain("items.[].price@5");
       expect(reads).toContain("rows.[].label@10");
-      expect(reads.filter((r) => /lookup\.\[\]/.test(r))).toEqual([]);
       expect(reads.filter((r) => /^rows\.\[\]\.\[\]/.test(r))).toEqual([]);
-      expect(reads.filter((r) => /@(6|7|8)$/.test(r))).toEqual(["lookup@6", "lookup@7", "lookup@8"]);
+      expect(reads.filter((r) => /@(6|7|8)$/.test(r))).toEqual(["lookup.[]@7", "lookup@6", "lookup@8"]);
       expect(reads).toContain("rows.[]@9");
     });
 
@@ -84,33 +83,35 @@ export async function f(flag: boolean) {
   const t10 = job.r ? job.r + '' : job.s + '';
   const t11 = flag ? job.t : flag ? job.u : job.v;
   const t12 = job.w === job.x ? 'MAIL' : 'WEB';
-  return [t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12];
+  const t13 = job.z1 ? job.z1 : job.z2 ? job.z2 : job.z3;
+  const t14 = job.n1 != null ? job.n1 : job.n2;
+  const t15 = flag ? (job.m1 ? job.m1 : job.m2) : job.m3;
+  return [t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15];
 }`;
     const groups = () => {
       const m = extract({ "a.ts": FILE });
       return new Map(m.propertyAccesses.map((a) => [a.path.join("."), a.fallbackGroup]));
     };
 
-    it("groups sibling fields of one receiver inside a conditional, nested ones and `x + ''` included", () => {
+    it("groups the branches of a conditional whose condition tests one of them, nested ones and `x + ''` included", () => {
       const g = groups();
       const same = (...paths: string[]) => {
         expect(g.get(paths[0])).toBeDefined();
         for (const path of paths) expect(g.get(path)).toBe(g.get(paths[0]));
       };
       same("a", "b");
-      same("c", "d");
-      same("l.m", "l.n", "l.o");
       same("r", "s");
-      same("t", "u", "v");
-      const ids = ["a", "c", "l.m", "r", "t"].map((p) => g.get(p));
+      same("z1", "z2", "z3");
+      same("n1", "n2");
+      same("m1", "m2");
+      const ids = ["a", "r", "z1", "n1", "m1"].map((p) => g.get(p));
       expect(new Set(ids).size).toBe(ids.length);
     });
 
-    it("leaves reads of another receiver, comparisons, templates, `&&` operands and unrelated conditionals ungrouped", () => {
+    it("leaves a conditional that picks between different fields, comparisons, templates and `&&` operands ungrouped", () => {
       const g = groups();
-      expect(g.get("e")).not.toBe(g.get("y"));
-      for (const path of ["f", "g", "h", "i", "j", "k", "w", "x"]) expect(g.get(path), path).toBeUndefined();
-      expect(g.get("p")).not.toBe(g.get("q"));
+      const ungrouped = ["c", "d", "e", "y", "f", "g", "h", "i", "j", "k", "l.m", "l.n", "l.o", "p", "q", "t", "u", "v", "w", "x", "m3"];
+      for (const path of ungrouped) expect(g.get(path), path).toBeUndefined();
     });
   });
 

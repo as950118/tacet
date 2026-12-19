@@ -17,48 +17,33 @@ export interface ClientWrite {
 type Evaluate = (expr: Node) => TrackedValue | null;
 type MemberAccess = PropertyAccessExpression | ElementAccessExpression;
 
-const COMPOUND_ASSIGNMENTS = new Set<SyntaxKind>([
-  SyntaxKind.PlusEqualsToken,
-  SyntaxKind.MinusEqualsToken,
-  SyntaxKind.AsteriskEqualsToken,
-  SyntaxKind.SlashEqualsToken,
-  SyntaxKind.PercentEqualsToken,
-  SyntaxKind.AsteriskAsteriskEqualsToken,
-  SyntaxKind.LessThanLessThanEqualsToken,
-  SyntaxKind.GreaterThanGreaterThanEqualsToken,
-  SyntaxKind.GreaterThanGreaterThanGreaterThanEqualsToken,
-  SyntaxKind.AmpersandEqualsToken,
-  SyntaxKind.BarEqualsToken,
-  SyntaxKind.CaretEqualsToken,
-  SyntaxKind.AmpersandAmpersandEqualsToken,
-  SyntaxKind.BarBarEqualsToken,
-  SyntaxKind.QuestionQuestionEqualsToken,
-]);
-
-/** `x.a = v`, `x.a += v`, `x.a++`, `delete x.a`. Plain `=` is the only one that is not also a read of `x.a`. */
-export function isWriteTarget(node: Node): boolean {
-  const parent = node.getParent();
-  if (Node.isBinaryExpression(parent) && parent.getLeft() === node) {
-    const op = parent.getOperatorToken().getKind();
-    return op === SyntaxKind.EqualsToken || COMPOUND_ASSIGNMENTS.has(op);
-  }
-  if (Node.isPrefixUnaryExpression(parent) || Node.isPostfixUnaryExpression(parent)) {
-    const op = parent.getOperatorToken();
-    return op === SyntaxKind.PlusPlusToken || op === SyntaxKind.MinusMinusToken;
-  }
-  return Node.isDeleteExpression(parent);
-}
-
 /**
- * The write `target` (the left side of an assignment, or the operand of `delete` / `++`) makes to a tracked response
- * object, or null when its receiver is not one. `this.rows = res.items` has the untracked `this` as receiver: it
- * stores the response, it does not add a field to it.
+ * What `x.a = v` does when `x` is a tracked response object: it adds a client field (the write), or, when `v` is
+ * computed from `x.a` itself (`job.at = format(job.at)`), it rewrites a field the response must have, which is a read.
+ * Null when the receiver is not a response: `this.rows = res.items` stores the response, it adds no field to it.
+ * Compound assignments and `++` / `--` read the field before writing it, so the extractor records them as reads.
  */
-export function writeThrough(target: MemberAccess, evaluate: Evaluate): ClientWrite | null {
+export function assignmentTo(target: MemberAccess, evaluate: Evaluate): ClientWrite | "read" | null {
   const receiver = evaluate(target.getExpression());
   const value = isBody(receiver) ? evaluate(target) : null;
   if (!isBody(value) || value.path.length === 0) return null;
-  return { node: target, value, object: memberRootText(target), code: target.getParentOrThrow().getText() };
+  const assignment = target.getParentOrThrow();
+  if (Node.isBinaryExpression(assignment) && readsValue(assignment.getRight(), value, evaluate)) return "read";
+  return { node: target, value, object: memberRootText(target), code: assignment.getText() };
+}
+
+/** `expr` reads `value` (the same field of the same response) somewhere in it: `g(job.f)`, `rows.map(...)`. */
+export function readsValue(expr: Node, value: TrackedValue, evaluate: Evaluate): boolean {
+  const key = sourceKey(value);
+  return [expr, ...expr.getDescendants()].some((n) => {
+    if (!Node.isIdentifier(n) && !Node.isPropertyAccessExpression(n) && !Node.isElementAccessExpression(n)) return false;
+    const read = evaluate(n);
+    return isBody(read) && sourceKey(read) === key;
+  });
+}
+
+function sourceKey(value: TrackedValue): string {
+  return JSON.stringify([value.apiCallId, value.path]);
 }
 
 /**
@@ -92,20 +77,22 @@ export function arrayInsertions(call: Node, evaluate: Evaluate): ClientWrite[] {
   return writes;
 }
 
-const INSERTION_METHODS = new Set(["push", "unshift", "splice"]);
-
 /**
- * `{ ...item, isDisplay: true }` where `item` is a tracked response object: the copy keeps the response's fields and
- * adds the literal's own keys, one write per key at `[...item, key]`. Handing the literal to another call
- * (`http.post(url, { ...item, note })`) builds a request, not a view of the response, so it writes nothing there; the
- * array methods that store it (`push`, `unshift`, `splice`) do.
+ * `{ ...item, isDisplay: true }` stored back where the tracked response object `item` was: the copy replaces it and
+ * adds the literal's own keys, one write per key at `[...item, key]`. Two shapes store it back:
+ * - `job = { ...job, extra }`: assigned over the value it spreads;
+ * - `this.items = this.items.map((item) => ({ ...item, extra }))`: returned by a `map` callback whose result is
+ *   assigned over the array it maps.
+ * Any other copy (`const next = { ...job, name }`, a request body) is a new object: the response keeps its fields.
  */
 export function spreadWrites(literal: Node, evaluate: Evaluate): ClientWrite[] {
-  if (!Node.isObjectLiteralExpression(literal) || isRequestArgument(literal)) return [];
+  if (!Node.isObjectLiteralExpression(literal)) return [];
+  const stored = storedOver(literal);
+  if (!stored) return [];
   const writes: ClientWrite[] = [];
   for (const spread of literal.getProperties().filter(Node.isSpreadAssignment)) {
     const source = evaluate(spread.getExpression());
-    if (!isBody(source)) continue;
+    if (!isBody(source) || !sameValue(stored.target, stored.replaced ?? spread.getExpression(), evaluate)) continue;
     for (const property of literal.getProperties()) {
       const key = literalKey(property);
       if (key === null) continue;
@@ -120,15 +107,55 @@ export function spreadWrites(literal: Node, evaluate: Evaluate): ClientWrite[] {
   return writes;
 }
 
-function isRequestArgument(literal: Node): boolean {
-  let current = literal;
-  while (Node.isParenthesizedExpression(current.getParent()) || Node.isAsExpression(current.getParent())) {
+/**
+ * Where a literal is stored: the left side of the assignment it is the right side of, or of the assignment a
+ * `.map(callback)` returning it is the right side of (then `replaced` is the mapped array).
+ */
+function storedOver(literal: Node): { target: Node; replaced?: Node } | null {
+  const value = outermost(literal);
+  const target = assignedTo(value);
+  if (target) return { target };
+  const parent = value.getParent();
+  const callback = Node.isArrowFunction(parent) && parent.getBody() === value
+    ? parent
+    : Node.isReturnStatement(parent)
+      ? parent.getFirstAncestor((n) => Node.isFunctionExpression(n) || Node.isArrowFunction(n))
+      : undefined;
+  const call = callback?.getParent();
+  if (!callback || !Node.isCallExpression(call) || call.getArguments()[0] !== callback) return null;
+  const callee = call.getExpression();
+  if (!Node.isPropertyAccessExpression(callee) || callee.getName() !== "map") return null;
+  const mapTarget = assignedTo(outermost(call));
+  return mapTarget ? { target: mapTarget, replaced: callee.getExpression() } : null;
+}
+
+function outermost(node: Node): Node {
+  let current = node;
+  while (
+    Node.isParenthesizedExpression(current.getParent()) ||
+    Node.isAsExpression(current.getParent()) ||
+    Node.isSatisfiesExpression(current.getParent())
+  ) {
     current = current.getParentOrThrow();
   }
-  const call = current.getParent();
-  if (!Node.isCallExpression(call) || !call.getArguments().includes(current)) return false;
-  const callee = call.getExpression();
-  return !(Node.isPropertyAccessExpression(callee) && INSERTION_METHODS.has(callee.getName()));
+  return current;
+}
+
+function assignedTo(value: Node): Node | null {
+  const parent = value.getParent();
+  return Node.isBinaryExpression(parent) &&
+    parent.getRight() === value &&
+    parent.getOperatorToken().getKind() === SyntaxKind.EqualsToken
+    ? parent.getLeft()
+    : null;
+}
+
+/** The same place: the same expression, or two that hold the same part of the same response. */
+function sameValue(a: Node, b: Node, evaluate: Evaluate): boolean {
+  if (a.getText() === b.getText()) return true;
+  const left = evaluate(a);
+  const right = evaluate(b);
+  return isBody(left) && isBody(right) && sourceKey(left) === sourceKey(right);
 }
 
 function unwrapLiteral(node: Node): import("ts-morph").ObjectLiteralExpression | null {

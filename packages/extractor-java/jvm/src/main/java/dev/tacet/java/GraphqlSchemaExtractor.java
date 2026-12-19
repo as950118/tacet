@@ -7,6 +7,9 @@ import dev.tacet.java.model.Manifest.EnumInfo;
 import dev.tacet.java.model.Manifest.ParamInfo;
 import dev.tacet.java.model.Manifest.SourceLocation;
 import dev.tacet.java.model.TypeRef;
+import com.github.javaparser.ast.CompilationUnit;
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
+import com.github.javaparser.ast.expr.AnnotationExpr;
 import graphql.language.EnumTypeDefinition;
 import graphql.language.EnumValueDefinition;
 import graphql.language.FieldDefinition;
@@ -40,7 +43,8 @@ import java.util.TreeMap;
 import java.util.stream.Stream;
 
 /**
- * Reads GraphQL SDL schema files (`*.graphqls`, `*.graphql` under `src/main/resources`) and models every root
+ * Reads GraphQL SDL schema files (`*.graphqls`, `*.graphql` under `src/main/resources`) of a backend that serves
+ * GraphQL (a GraphQL server library in a build file, or a resolver class) and models every root
  * operation field as an endpoint `POST /graphql/<query|mutation|subscription>/<field>`. Types reachable from
  * those fields become DTOs / enums with a `graphql:` id prefix, so they never collide with Java types.
  */
@@ -48,6 +52,17 @@ final class GraphqlSchemaExtractor {
     static final String ID_PREFIX = "graphql:";
     private static final Set<String> BUILTIN_SCALARS = Set.of("Int", "Float", "String", "Boolean", "ID");
     private static final List<String> OPERATIONS = List.of("query", "mutation", "subscription");
+    private static final Set<String> BUILD_FILES = Set.of("build.gradle", "build.gradle.kts", "pom.xml");
+    /** Artifact coordinates of GraphQL server libraries: graphql-java (and kickstart), Spring for GraphQL, Netflix DGS. */
+    private static final List<String> SERVER_LIBRARIES = List.of(
+            "graphql-java", "spring-graphql", "spring-boot-starter-graphql", "com.netflix.graphql.dgs");
+    private static final List<String> RESOLVER_PACKAGES = List.of(
+            "graphql.kickstart", "com.coxautodev.graphql", "org.springframework.graphql", "com.netflix.graphql.dgs");
+    private static final Set<String> RESOLVER_ANNOTATIONS = Set.of(
+            "QueryMapping", "MutationMapping", "SubscriptionMapping", "SchemaMapping", "BatchMapping",
+            "DgsComponent", "DgsQuery", "DgsMutation", "DgsSubscription", "DgsData");
+    private static final Set<String> RESOLVER_INTERFACES = Set.of(
+            "GraphQLQueryResolver", "GraphQLMutationResolver", "GraphQLSubscriptionResolver", "GraphQLResolver");
 
     /** A named definition plus the file it came from, and the fields contributed by `extend` blocks. */
     private record Source<T extends TypeDefinition<?>>(T definition, String file) {}
@@ -72,7 +87,14 @@ final class GraphqlSchemaExtractor {
     }
 
     List<EndpointInfo> extract() throws IOException {
-        for (Path file : schemaFiles()) load(file);
+        List<Path> files = schemaFiles();
+        if (files.isEmpty()) return List.of();
+        if (!servesGraphql()) {
+            warnings.add("Ignored " + files.size() + " GraphQL schema file(s): no GraphQL server library (graphql-java, "
+                    + "Spring for GraphQL, DGS) in a build file and no resolver class");
+            return List.of();
+        }
+        for (Path file : files) load(file);
         List<EndpointInfo> endpoints = new ArrayList<>();
         for (String operation : OPERATIONS) {
             String typeName = rootTypeName(operation);
@@ -99,6 +121,36 @@ final class GraphqlSchemaExtractor {
                     .sorted()
                     .toList();
         }
+    }
+
+    /** A schema file alone may belong to a client or a tool; the backend serves it only with a GraphQL server. */
+    private boolean servesGraphql() throws IOException {
+        return hasServerDependency() || index.units().stream().anyMatch(GraphqlSchemaExtractor::isResolverUnit);
+    }
+
+    private boolean hasServerDependency() throws IOException {
+        try (Stream<Path> paths = Files.walk(index.root())) {
+            List<Path> buildFiles = paths.filter(Files::isRegularFile)
+                    .filter(p -> BUILD_FILES.contains(p.getFileName().toString()))
+                    .filter(p -> !index.isExcluded(p))
+                    .toList();
+            for (Path file : buildFiles) {
+                String text = Files.readString(file, StandardCharsets.UTF_8);
+                if (SERVER_LIBRARIES.stream().anyMatch(text::contains)) return true;
+            }
+            return false;
+        }
+    }
+
+    /** Spring for GraphQL / DGS annotated handlers, or graphql-java-tools resolvers. */
+    private static boolean isResolverUnit(CompilationUnit cu) {
+        if (cu.getImports().stream().anyMatch(i -> RESOLVER_PACKAGES.stream().anyMatch(i.getNameAsString()::startsWith))) {
+            return true;
+        }
+        return cu.findAll(AnnotationExpr.class).stream().anyMatch(a -> RESOLVER_ANNOTATIONS.contains(a.getName().getIdentifier()))
+                || cu.findAll(ClassOrInterfaceDeclaration.class).stream()
+                        .flatMap(c -> c.getImplementedTypes().stream())
+                        .anyMatch(t -> RESOLVER_INTERFACES.contains(t.getName().getIdentifier()));
     }
 
     /** Each file is parsed alone so every definition keeps its own file for locations. */

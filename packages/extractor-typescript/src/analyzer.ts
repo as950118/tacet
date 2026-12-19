@@ -21,6 +21,7 @@ import {
 import { apolloCall, type GraphqlTarget } from "./apollo.js";
 import { CandidateLog, eachSource, isPlaceholder, merge, UNTRACKED, type Candidate } from "./candidates.js";
 import { VUE_DEFINE_PROPS, VUE_RENDER, VUE_UNREF } from "./vue.js";
+import { readsValue } from "./writes.js";
 
 /**
  * - body:      (a sub-part of) the response body, located at `path`
@@ -61,6 +62,11 @@ export interface TrackedValue {
    * when one of them is a value Tacet cannot follow.
    */
   alternatives?: TrackedValue[];
+  /**
+   * Positions in `path` of "[]" segments read through an index whose type says nothing (`any`, `unknown`, untyped
+   * JavaScript). The response decides what each is: an element of an array, or a key of an object or map.
+   */
+  untypedIndexes?: number[];
 }
 
 /** The response body (or a part of it) itself, not wrapped in a query result or ref. */
@@ -139,15 +145,23 @@ export function isFunctionLike(node: Node): node is FunctionLike {
   );
 }
 
-/** A number, a number literal or an enum member; a union only when every member is. `any` is not: it may be a key. */
-function isNumberLike(type: import("ts-morph").Type): boolean {
-  const members = type.isUnion() ? type.getUnionTypes() : [type];
-  return members.every((t) => (t.getFlags() & ts.TypeFlags.NumberLike) !== 0);
+/**
+ * An index naming a field Tacet cannot know: a key typed as a string or a union of string literals (`row[key]`, a map
+ * lookup). A number, or an index whose type says nothing (`any`, `unknown`, untyped JavaScript: `rows[index]`), is an
+ * array element.
+ */
+function isDynamicKey(arg: Node): boolean {
+  if (Node.isStringLiteral(arg) || Node.isNoSubstitutionTemplateLiteral(arg)) return false;
+  const type = arg.getType();
+  const members = (type.isUnion() ? type.getUnionTypes() : [type]).filter(
+    (t) => (t.getFlags() & (ts.TypeFlags.Undefined | ts.TypeFlags.Null)) === 0,
+  );
+  return members.length > 0 && members.every((t) => (t.getFlags() & ts.TypeFlags.StringLike) !== 0);
 }
 
-/** An index naming a field Tacet cannot know: neither a string literal nor a number (`row[key]`, a map lookup). */
-function isDynamicKey(arg: Node): boolean {
-  return !Node.isStringLiteral(arg) && !Node.isNoSubstitutionTemplateLiteral(arg) && !isNumberLike(arg.getType());
+/** An index whose type says nothing about it: `any`, `unknown`, or untyped JavaScript. */
+function isUntyped(arg: Node): boolean {
+  return (arg.getType().getFlags() & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0;
 }
 
 /** The receiver of the innermost dynamic-key access in a member chain (`data.lookup` for `data.lookup[key].x`). */
@@ -181,6 +195,17 @@ export class DataFlowAnalyzer {
   private readonly evaluatingFunctions = new Set<Node>();
   private readonly destructuredAccesses = new Map<Node, RecordedAccess>();
   private readonly candidates = new CandidateLog();
+  /**
+   * Parameters of the user functions whose result is being evaluated for one call site. Inside that evaluation a
+   * parameter holds what this call passed, not every value its other call sites bind.
+   */
+  private readonly pinned = new Set<SymbolKey>();
+  /**
+   * Per call site being evaluated, the other symbols its body bound, with the value each held before. They are put
+   * back afterwards and never logged as sources: a local of the helper is bound by the helper's own code, with the
+   * value every caller may pass.
+   */
+  private readonly frames: Map<SymbolKey, TrackedValue | undefined>[] = [];
 
   constructor(
     private readonly config: TacetConfig,
@@ -271,6 +296,7 @@ export class DataFlowAnalyzer {
     const e = unwrap(expr);
     if (Node.isIdentifier(e)) {
       const sym = symbolOf(e);
+      if (sym && this.pinned.has(sym)) return this.env.get(sym) ?? null;
       return sym ? this.candidates.symbolValue(sym, this.env.get(sym)) : null;
     }
     if (Node.isPropertyAccessExpression(e)) {
@@ -291,7 +317,11 @@ export class DataFlowAnalyzer {
         return step(base, arg.getLiteralValue());
       }
       // `rows[i]` is an element; `row[key]` or a map lookup names a field Tacet cannot know, so tracking ends.
-      return arg && !isDynamicKey(arg) ? step(base, "[]") : null;
+      if (!arg || isDynamicKey(arg)) return null;
+      const element = step(base, "[]");
+      return element && isUntyped(arg)
+        ? eachSource(element, (v) => ({ ...v, untypedIndexes: [...(v.untypedIndexes ?? []), v.path.length - 1] }))
+        : element;
     }
     if (Node.isCallExpression(e)) return this.evaluateCall(e);
     if (Node.isConditionalExpression(e)) return merge(this.candidatesOf([e.getWhenTrue(), e.getWhenFalse()]));
@@ -339,7 +369,11 @@ export class DataFlowAnalyzer {
       // `group.padList = other.rows`: reads under `padList` may see the other value.
       const receiver = this.evaluate(left.getExpression());
       const written = isBody(receiver) ? this.evaluate(left) : null;
-      if (written) this.candidates.write(node, written, this.evaluate(node.getRight()), node.getRight());
+      if (written) {
+        // `data.items = data.items.map(...)` keeps the value's source: what it writes is computed from what was there.
+        const fromItself = readsValue(node.getRight(), written, (e) => this.evaluate(e));
+        this.candidates.write(node, written, this.evaluate(node.getRight()), node.getRight(), fromItself);
+      }
       // Vue: `items.value = res.data` makes `items` a ref to the response.
       const target = unwrap(left.getExpression());
       const value = left.getName() === "value" && Node.isIdentifier(target) ? this.evaluate(node.getRight()) : null;
@@ -389,15 +423,24 @@ export class DataFlowAnalyzer {
 
   /** Binds `symbol` to `value` and logs it as one of the symbol's sources, bound at `site` (null: not a new source). */
   private bind(symbol: SymbolKey, value: TrackedValue, site: Node | null): void {
+    const frame = this.frames.at(-1);
+    if (frame && !this.pinned.has(symbol)) {
+      if (!frame.has(symbol)) frame.set(symbol, this.env.get(symbol));
+      this.env.set(symbol, value);
+      return;
+    }
     this.env.set(symbol, value);
     if (site) this.candidates.bind(symbol, site, value);
   }
 
-  /** `site` binds `symbol` to `expr`: its value, or an untracked source unless it holds no data (`this.rows = []`). */
+  /**
+   * `site` binds `symbol` to `expr`: its value, or an untracked source unless it holds no data (`this.rows = []`) or is
+   * computed from the property itself (`this.rows = this.rows.map(...)`), which keeps the sources it already has.
+   */
   private bindExpression(symbol: SymbolKey, expr: Node, site: Node): void {
     const value = this.evaluate(expr);
     if (value) this.bind(symbol, value, site);
-    else if (!isPlaceholder(expr)) this.candidates.bind(symbol, site, UNTRACKED);
+    else if (!isPlaceholder(expr) && !readsClassProperty(expr, symbol)) this.candidates.bind(symbol, site, UNTRACKED);
   }
 
   /** `site` binds the names in `nameNode` to `expr`, which Tacet cannot follow. */
@@ -436,7 +479,7 @@ export class DataFlowAnalyzer {
         const key = element.getPropertyNameNode()?.getText() ?? element.getName();
         const child = step(value, key);
         if (!child) continue;
-        if (isBody(child) && child.path.length > 0) {
+        if (isBody(child) && child.path.length > 0 && !this.inHelperLocal(element.getNameNode())) {
           this.destructuredAccesses.set(element, {
             node: element,
             object: objectText,
@@ -457,6 +500,14 @@ export class DataFlowAnalyzer {
         }
       }
     }
+  }
+
+  /** A name a helper's body binds while one call site is evaluated: its reads are recorded from the helper's own pass. */
+  private inHelperLocal(nameNode: Node): boolean {
+    return this.frames.length > 0 && !boundIdentifiers(nameNode).some((id) => {
+      const sym = symbolOf(id);
+      return sym && this.pinned.has(sym);
+    });
   }
 
   private bindParam(fn: FunctionLike, index: number, value: TrackedValue, objectText: string, origin: Node | null): void {
@@ -706,15 +757,31 @@ export class DataFlowAnalyzer {
       // Evaluate the result for this call's arguments, then restore earlier bindings: a helper called with
       // many values (`toRecord(a)`, `toRecord(b)`) or recursively (`walk(node.children[i])`) keeps the
       // binding its body reads are recorded with, instead of the last (or an ever longer) one.
-      const previous = fn.getParameters().map((p) => {
-        const sym = Node.isIdentifier(p.getNameNode()) ? symbolOf(p.getNameNode()) : undefined;
-        return { sym, value: sym ? this.env.get(sym) : undefined };
+      // While doing so the parameters are pinned to this call's arguments: a parameter no argument of this call fills
+      // holds nothing, rather than another call site's value.
+      const previous = fn.getParameters().flatMap((p) => boundIdentifiers(p.getNameNode())).flatMap((id) => {
+        const sym = symbolOf(id);
+        return sym ? [{ sym, value: this.env.get(sym), wasPinned: this.pinned.has(sym) }] : [];
       });
+      for (const { sym } of previous) {
+        this.env.delete(sym);
+        this.pinned.add(sym);
+      }
       trackedArgs.forEach((value, i) => {
         if (value) this.bindParam(fn, i, value, args[i].getText(), site);
       });
+      const locals = new Map<SymbolKey, TrackedValue | undefined>();
+      this.frames.push(locals);
       const result = this.evaluateFunctionResult(fn);
-      for (const { sym, value } of previous) if (sym && value) this.env.set(sym, value);
+      this.frames.pop();
+      for (const [sym, value] of locals) {
+        if (value) this.env.set(sym, value);
+        else this.env.delete(sym);
+      }
+      for (const { sym, value, wasPinned } of previous) {
+        if (!wasPinned) this.pinned.delete(sym);
+        if (value) this.env.set(sym, value);
+      }
       if (result) return result;
     }
     // Unknown transformation: assume it keeps the shape of its argument.
@@ -974,9 +1041,17 @@ function stepSource(value: TrackedValue, segment: string): TrackedValue | null {
     return { ...value, kind: "graphqlResult", wrappers: ["observable"] };
   }
   if (value.kind === "graphqlData") {
-    return { ...value, kind: "body", apiCallId: `${value.apiCallId}#${segment}`, path: [] };
+    const { untypedIndexes: _, ...rest } = value;
+    return { ...rest, kind: "body", apiCallId: `${value.apiCallId}#${segment}`, path: [] };
   }
   return null;
+}
+
+/** `expr` reads the class property `property` through `this`. */
+function readsClassProperty(expr: Node, property: SymbolKey): boolean {
+  return [expr, ...expr.getDescendants()].some(
+    (n) => Node.isPropertyAccessExpression(n) && Node.isThisExpression(unwrap(n.getExpression())) && classPropertySymbol(n) === property,
+  );
 }
 
 /** The names a binding name or pattern declares (`a`, `{ a, b: [c] }`). */
