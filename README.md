@@ -115,6 +115,19 @@ template의 ref 자동 unwrap, `<UserCard :user="u" />` → 자식의 `definePro
 <UserCard :user-info="u" />                                <!-- UserCard.vue의 userInfo.email까지 -->
 ```
 
+Angular(7+)의 `HttpClient`도 인식한다. `constructor(private http: HttpClient)`나 `inject(HttpClient)`로 받은 `http.get/post/...`가
+API 호출이 되고, RxJS `pipe(map, switchMap, ...)`·`subscribe`·`toPromise`를 거친 응답 값과 `this.rows = res.items`처럼 class field에 담긴
+값까지 따라간다. service 메서드(`getJobs() { return this.http.get<T>(URL) }`)를 component에서 `this.service.getJobs()`로 불러도
+같은 endpoint의 호출로 연결된다.
+
+```ts
+this.http.get<Page>(`${SystemConfig.API_SERVER_ROOT_URI}jobs`, { params })    // GET /api/jobs, query key는 HttpParams에서
+this.service.getJobs().pipe(map((r) => r.data)).subscribe((res) => {
+  this.rows = res.items;                                                      // → data.items
+});
+this.rows.forEach((r) => r.name);                                             // → data.items[].name (다른 메서드에서도)
+```
+
 큰 프로젝트에서는 TypeScript type checker가 Node 기본 heap(약 4GB)을 넘을 수 있어서, CLI와 MCP 서버는 heap 크기를 직접
 지정하지 않았으면 시스템 메모리의 3/4(최대 16GB)로 다시 실행한다.
 

@@ -226,7 +226,7 @@ function extractFrom(root: string, files: SourceFile[], config: TacetConfig): Fr
         }
       }
 
-      if (isOutermostMemberAccess(node)) {
+      if (isOutermostMemberAccess(node) && !isAssignedTo(node)) {
         // For `user.name.toUpperCase()` the accessed field is `user.name`, not `toUpperCase`.
         const parent = node.getParent();
         const target =
@@ -557,6 +557,12 @@ function isOutermostMemberAccess(node: Node): boolean {
     (Node.isPropertyAccessExpression(parent) || Node.isElementAccessExpression(parent)) &&
     parent.getExpression() === node
   );
+}
+
+/** The left side of `a.b = x` writes the property; it is not a read of the value bound to it (`this.rows = res.items`). */
+function isAssignedTo(node: Node): boolean {
+  const parent = node.getParent();
+  return Node.isBinaryExpression(parent) && parent.getLeft() === node && parent.getOperatorToken().getKind() === SyntaxKind.EqualsToken;
 }
 
 function memberRoot(node: Node): Node {
