@@ -82,4 +82,25 @@ describe("checkContract with GraphQL", () => {
     const report = checkContract(model);
     expect(report.issues.map((i) => [i.code, i.accessId])).toEqual([["FIELD_NOT_FOUND", "a3"]]);
   });
+
+  it("matches a write with array markers against reads on the same graphql endpoint", () => {
+    const model = new ProjectModel(
+      frontend(
+        [gqlCall("c#jobs", "/graphql/query/jobs")],
+        [
+          access("code", "c#jobs", ["[]", "isChecked"]),
+          access("selected", "c#jobs", ["isChecked"], { source: "graphql-selection" }),
+          access("gone", "c#jobs", ["gone"], { source: "graphql-selection" }),
+          access("w", "c#jobs", ["[]", "isChecked"], { mode: "write" }),
+        ],
+      ),
+      backend([gqlEndpoint("query", "jobs")], [JOB, TAG]),
+    );
+    const report = checkContract(model);
+    expect(report.issues.map((i) => [i.code, i.accessId])).toEqual([
+      ["FIELD_NOT_FOUND", "gone"],
+      ["CLIENT_FIELD", "code"],
+      ["CLIENT_FIELD", "selected"],
+    ]);
+  });
 });

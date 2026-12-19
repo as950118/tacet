@@ -234,6 +234,68 @@ describe("checkContract", () => {
     ]);
   });
 
+  describe("fields the frontend writes itself", () => {
+    const wrote = (id: string, path: string[], extra = {}) =>
+      access(id, "c:page", path, { file: "src/Check.tsx", mode: "write", ...extra });
+    const run = (...accesses: ReturnType<typeof access>[]) => {
+      const base = sampleModel();
+      const model = new ProjectModel(
+        { ...base.frontend, propertyAccesses: accesses },
+        base.backend!,
+      );
+      return checkContract(model);
+    };
+    const summary = (report: ReturnType<typeof checkContract>) =>
+      report.issues.filter((i) => i.apiKey === "GET /users/{id}").map((i) => `${i.accessId} ${i.severity} ${i.code}`);
+
+    it("downgrades a read of a written field to info and keeps a never-written field an error", () => {
+      const report = run(
+        access("r:checked", "c:page", ["isChecked"], { file: "src/Page.tsx" }),
+        access("r:typo", "c:page", ["nmae"], { file: "src/Page.tsx" }),
+        wrote("w:checked", ["isChecked"], { location: { file: "src/Check.tsx", line: 7, column: 3 } }),
+      );
+      expect(summary(report)).toEqual(["r:typo error FIELD_NOT_FOUND", "r:checked info CLIENT_FIELD"]);
+      const info = report.issues.find((i) => i.accessId === "r:checked")!;
+      expect(info.message).toContain("written by the frontend at src/Check.tsx:7");
+    });
+
+    it("never reports the write itself, and does not count it as a read", () => {
+      const report = run(wrote("w:ghost", ["ghost"]));
+      expect(report.issues.filter((i) => i.accessId !== null)).toEqual([]);
+      expect(report.apis.find((a) => a.apiKey === "GET /users/{id}")?.fieldReads ?? 0).toBe(0);
+    });
+
+    it("lets a write at a prefix explain deeper reads, but not a write that stops short of the missing field", () => {
+      const report = run(
+        access("r:deep", "c:page", ["extra", "flag"], { file: "src/Page.tsx" }),
+        access("r:short", "c:page", ["profile", "nick"], { file: "src/Page.tsx" }),
+        wrote("w:extra", ["extra"]),
+        wrote("w:profile", ["profile"]),
+      );
+      expect(summary(report)).toEqual(["r:short error FIELD_NOT_FOUND", "r:deep info CLIENT_FIELD"]);
+    });
+
+    it("matches array element writes and ignores writes made through another endpoint", () => {
+      const base = sampleModel();
+      const model = new ProjectModel(
+        {
+          ...base.frontend,
+          propertyAccesses: [
+            access("r:item", "c:list", ["content", "[]", "itemName"], { file: "src/List.tsx" }),
+            access("r:other", "c:page", ["itemName"], { file: "src/Page.tsx" }),
+            access("w:item", "c:list", ["content", "[]", "itemName"], { file: "src/List.tsx", mode: "write" }),
+          ],
+        },
+        base.backend!,
+      );
+      const report = checkContract(model);
+      expect(report.issues.filter((i) => i.accessId).map((i) => `${i.accessId} ${i.code}`)).toEqual([
+        "r:other FIELD_NOT_FOUND",
+        "r:item CLIENT_FIELD",
+      ]);
+    });
+  });
+
   it("suggests the closest field name", () => {
     const typo = checkContract(sampleModel()).issues.find((i) => i.accessId === "a:typo")!;
     expect(typo.suggestion).toBe("Did you mean `name`?");

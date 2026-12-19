@@ -97,7 +97,7 @@ Frontend (Phase 1 구현):
 | `FunctionInfo` | id, name, params, returnType, calls, containingComponent, **parentId**, **invokes**, **renders** |
 | `RouteInfo` | path(없으면 null), componentId, component, **source**, file, location |
 | `ApiCallInfo` | endpointPattern, method, calleeExpression, **resolution**, **wrapperFunctionId**, callerFunctionId, location, arguments, **request**(queryKeys, bodyKeys), returnVarType, code |
-| `PropertyAccessInfo` | apiCallId, object, **path (response body 기준)**, **flow**, location, containingFunctionId, containingComponent, code |
+| `PropertyAccessInfo` | apiCallId, object, **path (response body 기준)**, **flow**, location, containingFunctionId, containingComponent, code, **mode**(`read`/`write`) |
 
 - `resolution`: `direct`(axios/fetch 직접 호출) · `wrapper`(API 호출 결과를 반환하는 함수 호출, 예: `getUser(id)`) · `config`(apiClientMap)
 - `wrapperFunctionId`: wrapper 호출이 거치는 API client 함수. graph에서 `API → getUser → UserPage` 사슬과 "이 파일의 client 함수를 누가 쓰나"에 사용.
@@ -110,6 +110,12 @@ Frontend (Phase 1 구현):
 GraphQL: GraphQL 연산은 별도 protocol의 endpoint로 모델링한다. `EndpointInfo.protocol` / `ApiCallInfo.protocol`은 `"rest" | "graphql"`
 (없으면 `rest`)이고, `PropertyAccessInfo.source`는 `"code" | "graphql-selection"`(없으면 `code`)이다. `selection`은 gql selection set에서 온
 읽기로, 리스트 위치를 알려주지 않으므로 경로에 `"[]"`가 없다. 세 필드는 index store의 `json` 컬럼에 객체째 저장되어 마이그레이션이 필요 없다.
+
+Client write: `PropertyAccessInfo.mode`는 `"read" | "write"`(없으면 `read`)이다. `write`는 frontend가 응답 객체에 직접 필드를 붙이는 코드로,
+추적 중인 응답 값(`isBody`)이 receiver인 `x.a.b = v`, `x['a'] = v`, 복합 대입(`+=` 등), `x.a++`, `delete x.a`와, 추적 중인 배열에 object literal을
+넣는 `arr.push({k: v})`·`unshift`·`splice(i, n, {k: v})`(literal key마다 `[...arr, "[]", k]`)가 해당한다. `this.rows = res.items`처럼 응답을
+저장하는 대입은 receiver가 응답이 아니므로 write가 아니다. write는 `ProjectModel.writes`에만 모이고 `accessesOf`·`reads`(사용처, impact, ontology,
+변경 영향 분석)에는 들어가지 않으므로 백엔드 필드를 읽는 것으로 세지 않는다.
 
 Backend: `EndpointInfo`, `DtoInfo`, `DtoFieldInfo`, `EnumInfo`, `ParamInfo`, 재귀 `TypeRef`(scalar/dto/enum/array/map/typeParameter/unknown).
 
@@ -451,6 +457,12 @@ frontend의 API 사용을 실제 backend 계약과 대조한다. 범위를 파�
 | `UNKNOWN_QUERY_PARAM` / `MISSING_QUERY_PARAM` | warning | 받지 않는 query param / 필수 param 누락 |
 | `UNRESOLVED_ENDPOINT`, `UNVERIFIABLE_FIELD` | info | 정적으로 확정 불가 (추측하지 않음) |
 | `FALLBACK_FIELD_NOT_FOUND` | info | `??`/`||` 체인의 대안 필드가 없지만 같은 체인의 다른 대안은 있음 |
+| `CLIENT_FIELD` | info | 응답에 없는 필드지만 frontend가 그 응답 객체에 직접 쓴 필드(`job.isChecked = true`, `arr.push({ itemName })`) |
+
+`CLIENT_FIELD`: 응답 타입에 없는 필드 읽기(`no-such-field`)는, 같은 endpoint(link된 endpoint id)에 같은 경로이거나 누락된 segment까지 닿는
+경로의 write(`mode: "write"`)가 어디에든 있으면 `FIELD_NOT_FOUND` 대신 info로 내려간다. 비교 경로는 `pathFor`와 같은 규칙으로 읽기의 `source`에
+맞춰(GraphQL selection은 `[]` 제거) 정규화한다. 기존 필드 자체를 덮어쓰는 write(`row.meta = x`)는 그 아래의 없는 필드(`row.meta.size`)를
+설명하지 않는다. write 자체는 이슈를 만들지 않는다.
 
 응답 path 검사는 제네릭을 치환하며(`ApiResponse<Page<User>>`의 `data.content[].name`), 배열 원소(`[]`), map 값,
 문자열/배열의 `length`를 이해한다. 결과: `PASS` / `WARNING` / `FAIL`, `--fail-on`으로 CI exit code 결정.
