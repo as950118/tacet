@@ -133,6 +133,10 @@ backend를 빌드하지 않고 소스만 읽는다. 서비스 간 호출(`@Feign
 (`POST /graphql/query|mutation|subscription/<field>`, `protocol: "graphql"`)이고, 인자는 query param, 도달 가능한 타입은
 `graphql:<Type>` DTO/enum이 된다. `extend type`, `schema { query: X }`, interface를 지원하고 union은 `unknown`(경고)으로 둔다.
 
+레거시 Apache Struts2 backend도 읽는다. `<struts>` XML의 `namespace` + `action name`과 `struts.action.extension`(예: `,do,action`)으로
+endpoint를 만들고, json result의 `root` property 타입과 action 메서드의 `setData(...)` 인자로 응답 타입을, setter property로 요청 파라미터를 추론한다
+(자세한 범위는 ARCHITECTURE.md 5절).
+
 ### 3. Contract check — frontend가 실제 API와 맞는가
 
 ```bash
