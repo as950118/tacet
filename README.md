@@ -128,6 +128,17 @@ this.service.getJobs().pipe(map((r) => r.data)).subscribe((res) => {
 this.rows.forEach((r) => r.name);                                             // → data.items[].name (다른 메서드에서도)
 ```
 
+Apollo GraphQL도 인식한다. `constructor(private apollo: Apollo)`(apollo-angular)나 `ApolloClient`로 부른 `query`/`mutate`/`watchQuery().valueChanges`가
+GraphQL 호출이 되고, `gql` 문서(인라인, const, 다른 파일에서 import, `${FRAGMENT}` 포함)의 root field마다 백엔드 GraphQL SDL의 endpoint
+(`POST /graphql/query/<field>`)와 연결된다. `res.data.<field>` 읽기와 selection set의 field(`source: "graphql-selection"`)를 모두 스키마와
+대조하므로, 스키마에 없는 field를 선택하면 `FIELD_NOT_FOUND`가 나온다. 목록 field 아래 선택은 `[]` 없이도 요소의 field로 검사한다.
+문서를 정적으로 읽을 수 없으면 endpoint 없는 호출로만 남긴다.
+
+```ts
+this.apollo.query({ query: gql`query($ids: [Long]) { searchAoiJobByIds(jobId: $ids) { id name } }` })   // POST /graphql/query/searchAoiJobByIds
+  .subscribe((res) => res.data.searchAoiJobByIds.forEach((j) => j.name));                               // → [].name
+```
+
 큰 프로젝트에서는 TypeScript type checker가 Node 기본 heap(약 4GB)을 넘을 수 있어서, CLI와 MCP 서버는 heap 크기를 직접
 지정하지 않았으면 시스템 메모리의 3/4(최대 16GB)로 다시 실행한다.
 

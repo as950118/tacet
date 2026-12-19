@@ -255,7 +255,7 @@ function references(decl: VariableDeclaration): Identifier[] {
 }
 
 /** The variable behind an identifier; for `{ params }` shorthand, the variable and not the property. */
-function valueSymbol(id: Identifier): import("ts-morph").Symbol | undefined {
+export function valueSymbol(id: Identifier): import("ts-morph").Symbol | undefined {
   const parent = id.getParent();
   const symbol = Node.isShorthandPropertyAssignment(parent) && parent.getNameNode() === id ? parent.getValueSymbol() : id.getSymbol();
   return symbol?.isAlias() ? symbol.getAliasedSymbol() ?? symbol : symbol;
@@ -298,7 +298,7 @@ function importOf(node: Node | undefined): { name: string; source: string } | un
   return { name: decl.getName(), source: decl.getImportDeclaration().getModuleSpecifierValue() };
 }
 
-function isImported(node: Node | undefined, name: string, source: string): boolean {
+export function isImported(node: Node | undefined, name: string, source: string): boolean {
   const imported = importOf(node);
   return imported?.name === name && imported.source === source;
 }
@@ -307,7 +307,7 @@ function isNewOf(node: Node | undefined, className: string): boolean {
   return Node.isNewExpression(node) && node.getExpression().getText() === className;
 }
 
-function strip(node: Node): Node {
+export function strip(node: Node): Node {
   let current = node;
   while (
     Node.isParenthesizedExpression(current) ||

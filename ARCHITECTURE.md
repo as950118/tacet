@@ -132,6 +132,9 @@ shadowing이나 다른 파일에서 import한 함수도 정확히 구분된다. 
 | `envelope` | axios response, `useQuery`/`useSWR` 결과 | `.data` → body |
 | `fetchResponse` | `fetch()` Response | `.json()` → body |
 | `httpResponse` | Angular `HttpResponse` (`observe: 'response'`) | `.body` → body |
+| `graphqlResult` | Apollo 결과 (`apollo.query/mutate`, `valueChanges`가 내보내는 값) | `.data` → `graphqlData` |
+| `graphqlData` | Apollo `data` | `.<responseKey>` → API 호출 `<callId>#<responseKey>`의 body (path `[]`) |
+| `graphqlQueryRef` | `apollo.watchQuery()`가 반환한 handle | `.valueChanges` → `observable(graphqlResult)` |
 | `body` | 응답 body (또는 그 하위) | `.x` → path에 x 추가 |
 
 kind를 감싸는 container(`wrappers`)는 `query`(`.data`), `vueQuery`, `ref`(`.value`), `observable`(RxJS stream, 아래 참조)이다.
@@ -174,6 +177,19 @@ kind를 감싸는 container(`wrappers`)는 `query`(`.data`), `vueQuery`, `ref`(`
   `{ fromObject }`에서 얻는다. body가 object literal이면 `bodyKeys`, `HttpParams`/`FormData`(form-urlencoded, Struts setter·`@RequestParam`이
   query와 똑같이 읽는다)이면 리터럴 key를 `queryKeys`에 합치고 `bodyKeys`는 `[]`이다. 일부라도 모르면 `null`.
   `HEAD`는 `HttpMethod`에 없어 method `null`로 기록한다.
+- Apollo GraphQL (`apollo.ts`, `graphql.ts`): 수신자의 선언 타입이 `apollo-angular`의 `Apollo`(`constructor(private apollo: Apollo)`,
+  `inject(Apollo)`)이거나 `@apollo/client`·`apollo-client`의 `ApolloClient`(타입 또는 `new ApolloClient(...)`)이면 `query({ query })`,
+  `mutate({ mutation })`, `watchQuery({ query }).valueChanges`를 인식한다(node_modules 없이도 동작). 문서는 `gql` tagged template이고,
+  인라인이거나 const·class property·object literal property(다른 파일에서 import해도)에 담겨 있어도 따라간다. `${FRAGMENT}`로 끼운 다른
+  gql const는 fragment 정의로 모으고, `graphql` 패키지로 파싱한다. 문서는 root field마다 ApiCall 하나로 바뀐다:
+  `id: "<callId>#<responseKey>"`(응답 key는 alias, 없으면 field 이름), `protocol: "graphql"`, `POST /graphql/<query|mutation|subscription>/<fieldName>`,
+  `request.queryKeys`는 field에 준 argument 이름. 결과는 `observable(graphqlResult)`(ApolloClient는 Promise라 `await`/`.then`)이고
+  `res.data.<responseKey>.x`가 그 root field 호출의 body 읽기가 된다. selection set은 선택된 object·leaf field마다
+  `source: "graphql-selection"`인 Property Access 하나(root field body 기준 경로, `[]` 없음)가 되며 템플릿 리터럴의 그 field 줄에 위치한다.
+  `...Fragment`와 `... on Type`은 풀어서 담고(fragment의 field는 spread 줄에 위치), `__typename`은 제외한다. Wrapper service가 반환하는
+  `this.apollo.query(...)`는 호출부마다 `<호출부 callId>#<responseKey>` API 호출이 되고 selection은 문서를 가진 호출에만 한 번 기록한다.
+  문서를 읽을 수 없으면(파싱 실패, 정적으로 못 읽는 `${...}`, 없는 fragment, operation이 둘 이상) `endpointPattern: null`인 ApiCall 하나만 남긴다(추측하지 않음).
+  한계: 중첩 field의 alias는 코드가 alias로 읽어도 selection은 스키마 이름으로 기록하며, `apollo.subscribe`와 React `useQuery`는 아직 인식하지 않는다.
 - Wrapper 함수 (위 참조). `this.someService.getJobs()`처럼 DI된 service의 메서드가 `this.http.get(...)`을 반환해도 wrapper로 추론한다.
 - `tacet.config.json`의 `apiClientMap` (추론이 불가능한 client용 명시적 매핑, 추론보다 우선)
 
